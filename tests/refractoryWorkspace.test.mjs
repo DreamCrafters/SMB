@@ -1160,10 +1160,18 @@ test("wagon catalog filters rows by content search and current condition", async
 
     assert.deepEqual(readNumbers(), ["17", "18А", "21", "30"]);
     assert.equal(readStatus(), "Показано вагонов: 4 из 4.");
+    // Цикл без вердикта — исправный вагон (доработка задачи 149): одобряющий
+    // осмотр заводит новый пустой цикл, поэтому прочерка в состоянии нет.
+    assert.equal(
+      rootElement.querySelector(
+        ".refractory-wagon-catalog-table tbody tr:nth-child(3) td:last-child",
+      )?.textContent,
+      "Можно эксплуатировать",
+    );
     // Вердикты осмотра идут первыми, затем иное значение из данных.
     assert.deepEqual(
       Array.from(conditionSelect.options).map((option) => option.textContent),
-      ["Все", "Можно эксплуатировать", "В ремонт", "Списан", "Не указано"],
+      ["Все", "Можно эксплуатировать", "В ремонт", "Списан"],
     );
 
     // Поиск по содержимому любой колонки без учёта регистра и лишних пробелов.
@@ -1176,6 +1184,8 @@ test("wagon catalog filters rows by content search and current condition", async
     assert.deepEqual(readNumbers(), ["18А"]);
     await search("ремонт");
     assert.deepEqual(readNumbers(), ["17"]);
+    await search("эксплуатировать");
+    assert.deepEqual(readNumbers(), ["18А", "21"]);
     // Прочерк пустой ячейки содержимым не считается.
     await search("—");
     assert.deepEqual(readNumbers(), []);
@@ -1190,11 +1200,10 @@ test("wagon catalog filters rows by content search and current condition", async
     assert.deepEqual(readNumbers(), ["17"]);
     await selectCondition("Списан");
     assert.deepEqual(readNumbers(), ["30"]);
-    await selectCondition("Не указано");
-    assert.deepEqual(readNumbers(), ["21"]);
+    await selectCondition("Можно эксплуатировать");
+    assert.deepEqual(readNumbers(), ["18А", "21"]);
 
     // Поиск и состояние действуют вместе.
-    await selectCondition("Можно эксплуатировать");
     await search("17");
     assert.deepEqual(readNumbers(), []);
     await search("18");

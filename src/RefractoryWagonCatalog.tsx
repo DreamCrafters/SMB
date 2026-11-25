@@ -2,6 +2,7 @@ import { ManagedTable } from "./ManagedTable";
 import { TableHeader, TableCell } from "./TableCell";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
+  readRefractoryWagonCurrentCondition,
   refractoryWagonConditionValues,
   type RefractoryWagonFleetRecord,
   type RefractoryWagonRecord,
@@ -244,7 +245,7 @@ export function RefractoryWagonCatalog({
                         <TableCell>{row.capitalRepairPeriod ?? "—"}</TableCell>
                         <TableCell>{row.load ?? "—"}</TableCell>
                         <TableCell>{row.firingCount}</TableCell>
-                        <TableCell>{row.currentCondition ?? "—"}</TableCell>
+                        <TableCell>{row.currentCondition}</TableCell>
                       </tr>
                     ))}
                   </tbody>
@@ -264,8 +265,7 @@ function formatDate(value: string) {
 }
 
 const allConditionsFilter = "";
-const missingConditionFilter = "none";
-/** Префикс отделяет состояние из данных от служебных значений списка. */
+/** Префикс отделяет состояние из данных от служебного значения «Все». */
 const conditionFilterPrefix = "value:";
 
 /** Строка каталога в том виде, в каком её показывает и ищет таблица. */
@@ -277,26 +277,23 @@ type WagonCatalogRow = WagonCatalogSummary & {
 
 /**
  * Список состояний: вердикты осмотра из контракта, затем иные значения,
- * встретившиеся в данных, и вагоны без состояния.
+ * встретившиеся в данных. Вагона без состояния нет: цикл без вердикта
+ * показывается как «Можно эксплуатировать».
  */
 function buildConditionFilterOptions(rows: readonly WagonCatalogRow[]) {
   const knownConditions: readonly string[] = refractoryWagonConditionValues;
   const otherConditions = [...new Set(
     rows.flatMap((row) =>
-      row.currentCondition === null ||
-        knownConditions.includes(row.currentCondition)
+      knownConditions.includes(row.currentCondition)
         ? []
         : [row.currentCondition]
     ),
   )].sort((first, second) => first.localeCompare(second, "ru"));
 
-  return [
-    ...[...knownConditions, ...otherConditions].map((condition) => ({
-      value: `${conditionFilterPrefix}${condition}`,
-      label: condition,
-    })),
-    { value: missingConditionFilter, label: "Не указано" },
-  ];
+  return [...knownConditions, ...otherConditions].map((condition) => ({
+    value: `${conditionFilterPrefix}${condition}`,
+    label: condition,
+  }));
 }
 
 /** Поиск идёт по показанному содержимому строки; прочерки пустых ячеек не ищутся. */
@@ -309,11 +306,8 @@ function filterCatalogRows(
 
   return rows.filter((row) => {
     if (
-      conditionFilter === missingConditionFilter
-        ? row.currentCondition !== null
-        : conditionFilter !== allConditionsFilter &&
-          `${conditionFilterPrefix}${row.currentCondition ?? ""}` !==
-            conditionFilter
+      conditionFilter !== allConditionsFilter &&
+      `${conditionFilterPrefix}${row.currentCondition}` !== conditionFilter
     ) {
       return false;
     }
@@ -338,7 +332,7 @@ function normalizeSearchText(value: string) {
 type WagonCatalogSummary = {
   number: string;
   firingCount: number;
-  currentCondition: string | null;
+  currentCondition: string;
 };
 
 /**
@@ -359,7 +353,7 @@ function summarizeWagonsByNumber(
       summaryByNumber.set(wagon.number, {
         number: wagon.number,
         firingCount: wagon.firingDates.length,
-        currentCondition: wagon.postFiringCondition,
+        currentCondition: readRefractoryWagonCurrentCondition(wagon),
       });
     } else {
       existing.firingCount += wagon.firingDates.length;

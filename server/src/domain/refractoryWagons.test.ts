@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readRefractoryWagonCurrentCondition } from "../contracts/refractoryWagons.js";
 import {
   validateRefractoryWagonCatalogSubmission,
   validateRefractoryWagonInspectionSubmission,
@@ -173,4 +174,12 @@ test("wagon inspection submission accepts only the two server-owned verdicts", (
       ],
     },
   );
+});
+
+test("wagon without a verdict on its current cycle counts as operable", () => {
+  // Approval opens a new empty cycle, repair stays on the current one (task 149 rework).
+  assert.equal(readRefractoryWagonCurrentCondition({ postFiringCondition: null }), "Можно эксплуатировать");
+  assert.equal(readRefractoryWagonCurrentCondition({ postFiringCondition: "  " }), "Можно эксплуатировать");
+  assert.equal(readRefractoryWagonCurrentCondition({ postFiringCondition: "В ремонт" }), "В ремонт");
+  assert.equal(readRefractoryWagonCurrentCondition({ postFiringCondition: "Списан" }), "Списан");
 });

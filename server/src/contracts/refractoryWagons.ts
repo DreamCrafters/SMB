@@ -96,6 +96,22 @@ export function isRefractoryWagonUnderRepair(
   return wagon.postFiringCondition === "В ремонт";
 }
 
+/**
+ * Текущее состояние физического вагона по его текущему (самому новому) циклу.
+ * Цикл без вердикта — исправный вагон: одобряющий осмотр сразу заводит новый
+ * пустой цикл, «В ремонт» остаётся на текущем цикле до возвращающего осмотра,
+ * а только что зарегистрированный вагон тоже начинает с пустого цикла
+ * (доработка задачи 149).
+ */
+export function readRefractoryWagonCurrentCondition(
+  currentCycle: Pick<RefractoryWagonRecord, "postFiringCondition">,
+): string {
+  const condition = currentCycle.postFiringCondition;
+  return condition !== null && isFilled(condition)
+    ? condition
+    : "Можно эксплуатировать";
+}
+
 /** Этап 1 «Садка»: дата садки, садчик, дата пресса, прессовщик. */
 export function isRefractoryWagonLoadingComplete(
   wagon: Pick<
