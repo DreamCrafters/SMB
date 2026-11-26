@@ -20,21 +20,14 @@ import {
   formatDate,
   formatDateTime,
   saveBlob,
+  useInitiativeContour,
   usePeopleIndex,
   useServerData,
 } from "./CollegiumShared";
 import { LoadingIndicator } from "./LoadingIndicator";
 import { ManagedTable } from "./ManagedTable";
 import { TableCell, TableHeader } from "./TableCell";
-import {
-  collegiumMeetingAttachmentsApi,
-  collegiumProtocolPdfPath,
-  downloadCollegiumFile,
-  requestCollegiumInitiatives,
-  requestCollegiumMeeting,
-  requestCollegiumMeetings,
-  sendCollegiumMeetingRequest,
-} from "./services/collegiumInitiatives";
+import { downloadCollegiumFile } from "./services/collegiumInitiatives";
 import type { ShowToast } from "./services/toastStack";
 import { readShortUserMessage } from "./services/userFacingMessages";
 
@@ -44,7 +37,7 @@ type MeetingView =
   | { kind: "form"; meeting?: CollegiumMeeting };
 
 /**
- * Задача 135, срез 3: заседания Коллегии. Решения вопросов — проекты; к
+ * Задача 135, срез 3: заседания контура. Решения вопросов — проекты; к
  * инициативам их применяет только утверждение протокола председателем.
  */
 export function CollegiumMeetingsView({
@@ -56,10 +49,11 @@ export function CollegiumMeetingsView({
   onShowToast: ShowToast;
   onInitiativesChanged: () => void;
 }) {
+  const { api } = useInitiativeContour();
   const [version, setVersion] = useState(0);
   const [view, setView] = useState<MeetingView>({ kind: "registry" });
   const list = useServerData(
-    (signal) => requestCollegiumMeetings(signal),
+    (signal) => api.requestCollegiumMeetings(signal),
     "Не удалось загрузить заседания.",
     version,
   );
@@ -169,10 +163,11 @@ function MeetingForm({
   onCancel: () => void;
   onSaved: (meeting: CollegiumMeeting) => void;
 }) {
+  const { api, contour } = useInitiativeContour();
   const people = useServerData(
     async (signal) => meeting === undefined
-      ? (await requestCollegiumInitiatives(signal)).people
-      : (await requestCollegiumMeeting(meeting.id, signal)).people,
+      ? (await api.requestCollegiumInitiatives(signal)).people
+      : (await api.requestCollegiumMeeting(meeting.id, signal)).people,
     "Не удалось загрузить участников.",
     0,
   );
@@ -213,7 +208,7 @@ function MeetingForm({
     }
     setIsSaving(true);
     try {
-      onSaved(await sendCollegiumMeetingRequest(
+      onSaved(await api.sendCollegiumMeetingRequest(
         meeting?.id,
         "",
         meeting === undefined ? "POST" : "PATCH",
@@ -231,7 +226,7 @@ function MeetingForm({
       <header className="collegium-card-header">
         <div>
           <span className="eyebrow">{meeting?.number ?? "Новое заседание"}</span>
-          <h3>{meeting === undefined ? "Заседание Коллегии" : "Реквизиты заседания"}</h3>
+          <h3>{meeting === undefined ? `Заседание ${contour.terms.bodyGenitive}` : "Реквизиты заседания"}</h3>
         </div>
       </header>
       <fieldset className="collegium-form-section">
@@ -391,8 +386,9 @@ function MeetingCard({
   onEdit: (meeting: CollegiumMeeting) => void;
   onShowToast: ShowToast;
 }) {
+  const { api } = useInitiativeContour();
   const detail = useServerData(
-    (signal) => requestCollegiumMeeting(id, signal),
+    (signal) => api.requestCollegiumMeeting(id, signal),
     "Не удалось загрузить заседание.",
     version,
   );
@@ -420,7 +416,7 @@ function MeetingCard({
     setIsSaving(true);
     setMessage("");
     try {
-      await sendCollegiumMeetingRequest(meeting.id, action, method, { revision: meeting.revision, ...body });
+      await api.sendCollegiumMeetingRequest(meeting.id, action, method, { revision: meeting.revision, ...body });
       onShowToast(success, meeting.number, "success");
       onChanged();
       return true;
@@ -449,7 +445,7 @@ function MeetingCard({
               className="secondary-button"
               type="button"
               onClick={() => {
-                void downloadCollegiumFile(collegiumProtocolPdfPath(meeting.id)).then(
+                void downloadCollegiumFile(api.collegiumProtocolPdfPath(meeting.id)).then(
                   (blob) => saveBlob(blob, `Протокол ${meeting.number}.pdf`),
                   (error: unknown) => setMessage(readShortUserMessage(
                     error instanceof Error ? error.message : "",
@@ -525,7 +521,7 @@ function MeetingCard({
       {/* Remount on every server revision so the editor shows the stored text. */}
       <ProtocolSection detail={detail.data} isSaving={isSaving} key={meeting.revision} run={run} />
       <AttachmentsSection
-        api={collegiumMeetingAttachmentsApi(meeting.id)}
+        api={api.collegiumMeetingAttachmentsApi(meeting.id)}
         attachments={detail.data.attachments}
         canAttach={canChange}
         ownerLabel={meeting.number}

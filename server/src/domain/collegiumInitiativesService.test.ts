@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  resolveCollegiumInitiativeCapabilities,
+  resolveInitiativeCapabilities,
   type CollegiumInitiativeAccess,
   type CollegiumInitiativeCardInput,
   type CollegiumPerson,
@@ -42,7 +42,7 @@ function profile(userId: string, level: CollegiumInitiativeAccess): ServerUserPr
       positionDisplayName: "Член Коллегии",
       displayName: `Пользователь ${userId}`,
       scope: { kind: "organization" },
-      capabilities: level === "none" ? [] : resolveCollegiumInitiativeCapabilities(level),
+      capabilities: level === "none" ? [] : resolveInitiativeCapabilities("collegium", level),
       navigationItems: level === "none" ? [] : ["business.collegium_initiatives"],
       issuedAt: "2026-10-05T00:00:00.000Z",
     },
@@ -89,13 +89,13 @@ test("an archived reference value stays valid only where it was already chosen",
     effect_type: [...reference.effect_type, { code: "old_effect", label: "Старый эффект", archived: true }],
   };
   const input = { ...card(), directionCode: "legacy", effectTypeCodes: ["old_effect", "cost_saving"] };
-  assert.throws(() => readCollegiumInitiativeCardInput(input, archived), /направление/u);
+  assert.throws(() => readCollegiumInitiativeCardInput("collegium", input, archived), /направление/u);
   assert.throws(
-    () => readCollegiumInitiativeCardInput({ ...input, directionCode: "" }, archived),
+    () => readCollegiumInitiativeCardInput("collegium", { ...input, directionCode: "" }, archived),
     /типы эффекта/u,
   );
-  const previous = readCollegiumInitiativeCardInput({ ...card(), directionCode: "production" }, reference);
-  const kept = readCollegiumInitiativeCardInput(input, archived, {
+  const previous = readCollegiumInitiativeCardInput("collegium", { ...card(), directionCode: "production" }, reference);
+  const kept = readCollegiumInitiativeCardInput("collegium", input, archived, {
     ...previous,
     directionCode: "legacy",
     effectTypeCodes: ["old_effect"],
@@ -106,7 +106,7 @@ test("an archived reference value stays valid only where it was already chosen",
 
 test("cards saved before queue 3 read and save without losing data", () => {
   const legacy = normalizeCollegiumCard({
-    ...readCollegiumInitiativeCardInput(card(), reference),
+    ...readCollegiumInitiativeCardInput("collegium", card(), reference),
     expectedEffectPeriod: "за сезон",
     risks: ["Срыв поставок"],
   } as never);
@@ -117,6 +117,7 @@ test("cards saved before queue 3 read and save without losing data", () => {
   );
   // The old free-text period survives an unrelated edit but cannot be typed anew.
   const edited = readCollegiumInitiativeCardInput(
+    "collegium",
     { ...card(), expectedEffectPeriod: "за сезон", risks: [{ text: "Срыв поставок", levelCode: "" }], title: "Новое имя" },
     reference,
     legacy,
@@ -124,13 +125,13 @@ test("cards saved before queue 3 read and save without losing data", () => {
   assert.equal(edited.expectedEffectPeriod, "за сезон");
   assert.deepEqual(listChangedCollegiumFields(legacy, edited), ["title"]);
   // A renamed risk level changes the label, not the card.
-  const leveled = readCollegiumInitiativeCardInput({ ...card(), risks: [{ text: "Простой", levelCode: "medium" }] }, reference);
+  const leveled = readCollegiumInitiativeCardInput("collegium", { ...card(), risks: [{ text: "Простой", levelCode: "medium" }] }, reference);
   const renamed = { ...leveled, risks: [{ ...leveled.risks[0], levelLabel: "Средний (новое имя)" }] };
   assert.deepEqual(listChangedCollegiumFields(leveled, renamed), []);
 });
 
 test("card input canonicalizes amounts, labels and rejects malformed fields", () => {
-  const parsed = readCollegiumInitiativeCardInput({
+  const parsed = readCollegiumInitiativeCardInput("collegium", {
     ...card(),
     directionCode: "production",
     effectTypeCodes: ["defect_reduction"],
@@ -151,12 +152,12 @@ test("card input canonicalizes amounts, labels and rejects malformed fields", ()
     { text: "Брак", levelCode: "", levelLabel: "" },
   ]);
   assert.deepEqual(
-    readCollegiumInitiativeCardInput({ ...card(), risks: [{ text: "Простой", levelCode: "medium" }] }, reference).risks,
+    readCollegiumInitiativeCardInput("collegium", { ...card(), risks: [{ text: "Простой", levelCode: "medium" }] }, reference).risks,
     [{ text: "Простой", levelCode: "medium", levelLabel: "Средний" }],
   );
 
   const rejects = (input: Record<string, unknown>, pattern: RegExp) =>
-    assert.throws(() => readCollegiumInitiativeCardInput(input, reference), pattern);
+    assert.throws(() => readCollegiumInitiativeCardInput("collegium", input, reference), pattern);
   rejects({ title: "  " }, /наименование/u);
   rejects({ ...card(), title: "x".repeat(251) }, /250/u);
   rejects({ ...card(), secret: "x" }, /неизвестные/u);

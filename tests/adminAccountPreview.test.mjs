@@ -284,7 +284,7 @@ function buildPosition() {
     capabilities: ["business.view_own_submissions"],
     boardAssignmentAccess: "none",
     railwayWagonAccess: "none",
-    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: true,
     isProtected: false,
     hasAdminRights: false,

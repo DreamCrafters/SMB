@@ -218,7 +218,7 @@ test("delegated manager edits working tabs and combines railway roles without lo
         "business.dispatcher",
         "business.settings",
       ],
-      assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+      assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
       directorAssignmentAccess: "none",
       boardAssignmentAccess: "create",
       railwayWagonAccess: ["sales", "carrier"],
@@ -476,6 +476,115 @@ test("position form grants the director registry as view only and changes it onl
   }
 });
 
+test("position form grants the managers initiative contour by its own level without touching the collegium one (задача 153)", async () => {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: "http://127.0.0.1:5173/" });
+  dom.window.matchMedia = () => ({ matches: false, media: "", onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent() { return false; } });
+  dom.window.requestAnimationFrame = (callback) => setTimeout(() => callback(Date.now()), 0);
+  dom.window.cancelAnimationFrame = (frameId) => clearTimeout(frameId);
+  const previousGlobals = captureDomGlobals();
+  const previousFetch = globalThis.fetch;
+  const previousRemoteApiUrl = process.env.VITE_SMB_REMOTE_API_URL;
+  process.env.VITE_SMB_REMOTE_API_URL = "http://127.0.0.1:5173";
+  installDomGlobals(dom.window);
+  const React = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const vite = await getVite();
+  const position = {
+    ...buildHybridPosition(),
+    id: "board-member",
+    displayName: "Член совета директоров",
+    navigationItems: ["business.collegium_initiatives", "business.settings"],
+    capabilities: [
+      "business.view_collegium_initiatives", "business.participate_collegium_initiatives",
+      "business.manage_collegium_initiatives", "business.manage_notification_settings",
+    ],
+    railwayWagonAccess: "none",
+    boardAssignmentAccess: "none",
+    collegiumInitiativeAccess: "secretary",
+    managerInitiativeAccess: "none",
+  };
+  const saved = [];
+  let root;
+
+  try {
+    globalThis.fetch = async (input, init = {}) => {
+      const url = new URL(String(input), "http://127.0.0.1:5173/");
+      const method = init.method ?? "GET";
+      if (url.pathname === "/api/navigation-order") return jsonResponse({ navigationOrder: defaultNavigationOrder });
+      if (url.pathname === "/api/access/profile") return jsonResponse({ profile: buildDelegatedProfile() });
+      if (url.pathname === "/api/admin/accounts" && method === "GET") return jsonResponse({ accounts: [], canManageProtectedAccounts: false });
+      if (url.pathname === "/api/admin/positions" && method === "GET") {
+        return jsonResponse({ positions: [buildAdministratorPosition(), position], canAssignAdminNavigation: false, canManageProtectedPositions: false });
+      }
+      if (url.pathname === "/api/admin/positions/board-member" && method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        saved.push(body);
+        Object.assign(position, {
+          navigationItems: body.navigationItems,
+          collegiumInitiativeAccess: body.collegiumInitiativeAccess,
+          managerInitiativeAccess: body.managerInitiativeAccess,
+        });
+        return jsonResponse({ position });
+      }
+      if (url.pathname === "/api/audit/events" && method === "POST") return jsonResponse({ ok: true });
+      throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+    };
+
+    const { default: App } = await vite.ssrLoadModule("/src/App.tsx");
+    const rootElement = dom.window.document.getElementById("root");
+    root = createRoot(rootElement);
+    await React.act(async () => root.render(React.createElement(App)));
+    await waitFor(React, () => rootElement.querySelector(".admin-accounts-table tbody tr") !== null);
+    await React.act(async () => rootElement.querySelector('button[role="tab"][aria-controls="admin-accounts-panel-positions"]')?.click());
+    await waitFor(React, () => rootElement.querySelector(".admin-positions-table tbody tr") !== null);
+    const positionRow = () => Array.from(rootElement.querySelectorAll(".admin-positions-table tbody tr"))
+      .find((row) => row.textContent?.includes("Член совета директоров"));
+    await React.act(async () => Array.from(positionRow().querySelectorAll("button")).find((button) => button.textContent?.trim() === "Изменить").click());
+    const dialog = rootElement.querySelector('[role="dialog"]');
+    const row = (label) => findCheckbox(dialog, `${label} (`).closest(".admin-account-navigation-row");
+
+    const managersLevel = row("Инициативы Управленцев").querySelector("select");
+    const collegiumLevel = row("Инициативы Коллегии").querySelector("select");
+    assert.equal(row("Инициативы Управленцев").textContent.includes("Роль в Инициативах Управленцев"), true);
+    assert.equal(row("Инициативы Коллегии").textContent.includes("Роль в Коллегии"), true);
+    assert.equal(managersLevel.disabled, true);
+    assert.equal(collegiumLevel.value, "secretary");
+    await React.act(async () => findCheckbox(dialog, "Инициативы Управленцев (").click());
+    assert.equal(managersLevel.disabled, false);
+    assert.equal(managersLevel.value, "view");
+    await React.act(async () => {
+      managersLevel.value = "participant";
+      managersLevel.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    assert.equal(collegiumLevel.value, "secretary", "choosing the managers level leaves the collegium one alone");
+    await React.act(async () => dialog.querySelector('button[type="submit"]').click());
+    await waitFor(React, () => saved.length === 1);
+    assert.equal(saved[0].managerInitiativeAccess, "participant");
+    assert.equal(saved[0].collegiumInitiativeAccess, "secretary");
+    assert.ok(saved[0].navigationItems.includes("business.manager_initiatives"));
+    assert.ok(saved[0].navigationItems.includes("business.collegium_initiatives"));
+    await waitFor(React, () => /Инициативы Управленцев — Участник: идеи и комментарии/u.test(positionRow()?.textContent ?? ""));
+    assert.match(positionRow().textContent, /Инициативы Коллегии — Секретарь: оценка, повестка, протокол/u);
+
+    // Switching the managers tab off clears only its own level.
+    await React.act(async () => Array.from(positionRow().querySelectorAll("button")).find((button) => button.textContent?.trim() === "Изменить").click());
+    const reopened = rootElement.querySelector('[role="dialog"]');
+    await React.act(async () => findCheckbox(reopened, "Инициативы Управленцев (").click());
+    await React.act(async () => reopened.querySelector('button[type="submit"]').click());
+    await waitFor(React, () => saved.length === 2);
+    assert.equal(saved[1].managerInitiativeAccess, "none");
+    assert.equal(saved[1].collegiumInitiativeAccess, "secretary");
+    assert.equal(saved[1].navigationItems.includes("business.manager_initiatives"), false);
+  } finally {
+    if (root) await React.act(async () => root.unmount());
+    globalThis.fetch = previousFetch;
+    if (previousRemoteApiUrl === undefined) delete process.env.VITE_SMB_REMOTE_API_URL;
+    else process.env.VITE_SMB_REMOTE_API_URL = previousRemoteApiUrl;
+    dom.window.close();
+    restoreDomGlobals(previousGlobals);
+  }
+});
+
 test("the position form lists only the sections the server reports for this instance (задача 147)", async () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: "http://127.0.0.1:5173/" });
   dom.window.matchMedia = () => ({ matches: false, media: "", onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent() { return false; } });
@@ -701,7 +810,7 @@ function buildHybridPosition() {
     ],
     boardAssignmentAccess: "create",
     railwayWagonAccess: "carrier",
-    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: true,
     isProtected: false,
     hasAdminRights: false,
@@ -719,7 +828,7 @@ function buildAdministratorPosition() {
     capabilities: ["platform.manage_users", "platform.manage_access"],
     boardAssignmentAccess: "none",
     railwayWagonAccess: "none",
-    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: false,
     isProtected: true,
     hasAdminRights: true,
@@ -784,6 +893,96 @@ function restoreDomGlobals(previousGlobals) {
     else Object.defineProperty(globalThis, name, descriptor);
   }
 }
+
+test("tab access matrix sets the managers initiative level and shows it apart from the collegium one (задача 153)", async () => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "http://127.0.0.1:5173/" });
+  dom.window.matchMedia = () => ({
+    matches: false, addEventListener() {}, removeEventListener() {},
+  });
+  const previousGlobals = captureDomGlobals();
+  const previousFetch = globalThis.fetch;
+  const previousRemoteApiUrl = process.env.VITE_SMB_REMOTE_API_URL;
+  process.env.VITE_SMB_REMOTE_API_URL = "http://127.0.0.1:5173";
+  installDomGlobals(dom.window);
+  const React = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const vite = await getVite();
+  const position = {
+    ...buildHybridPosition(),
+    navigationItems: ["business.collegium_initiatives", "business.manager_initiatives"],
+    collegiumInitiativeAccess: "chair",
+    managerInitiativeAccess: "participant",
+  };
+  const writes = [];
+  const positionsResponse = () => jsonResponse({
+    positions: [position], canAssignAdminNavigation: true, canManageProtectedPositions: true,
+  });
+  const rootElement = dom.window.document.getElementById("root");
+  const root = createRoot(rootElement);
+  try {
+    globalThis.fetch = async (input, init = {}) => {
+      const url = new URL(String(input), "http://127.0.0.1:5173/");
+      const method = init.method ?? "GET";
+      if (url.pathname === "/api/navigation-order") return jsonResponse({ navigationOrder: defaultNavigationOrder });
+      if (url.pathname === "/api/access/profile") {
+        const profile = buildDelegatedProfile();
+        profile.accountType = profile.activeAccess.accountType = "admin";
+        profile.activeAccess.position = "administrator";
+        return jsonResponse({ profile });
+      }
+      if (url.pathname === "/api/admin/accounts") return jsonResponse({ accounts: [], canManageProtectedAccounts: true });
+      if (url.pathname === "/api/admin/positions") return positionsResponse();
+      if (url.pathname === "/api/admin/positions/navigation-access" && method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        writes.push(body);
+        position.managerInitiativeAccess = body.accessLevel;
+        return positionsResponse();
+      }
+      if (url.pathname === "/api/audit/events" && method === "POST") return jsonResponse({ ok: true });
+      throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+    };
+    const { default: App } = await vite.ssrLoadModule("/src/App.tsx");
+    await React.act(async () => root.render(React.createElement(App)));
+    await waitFor(React, () => rootElement.querySelector(".admin-accounts-table tbody tr") !== null);
+    await React.act(async () => rootElement.querySelector(
+      'button[role="tab"][aria-controls="admin-accounts-panel-positions"]',
+    ).click());
+    await waitFor(React, () => rootElement.querySelector(".admin-positions-table tbody tr") !== null);
+    await React.act(async () => Array.from(rootElement.querySelectorAll("button"))
+      .find((button) => button.textContent?.trim() === "Доступ по вкладке").click());
+    const dialog = rootElement.querySelector('[role="dialog"]');
+    const tabSelect = dialog.querySelector(".admin-position-navigation-access-toolbar select");
+    const levelSelect = () => dialog.querySelector("select.admin-position-navigation-access-level");
+
+    await React.act(async () => {
+      tabSelect.value = "business.manager_initiatives";
+      tabSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    assert.equal(levelSelect().value, "participant");
+    assert.match(levelSelect().getAttribute("aria-label"), /Роль в Инициативах Управленцев/u);
+    await React.act(async () => {
+      levelSelect().value = "chair";
+      levelSelect().dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    assert.deepEqual(writes, [{
+      navigationItem: "business.manager_initiatives", positionIds: [position.id], enabled: true, accessLevel: "chair",
+    }]);
+
+    await React.act(async () => {
+      tabSelect.value = "business.collegium_initiatives";
+      tabSelect.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    assert.equal(levelSelect().value, "chair");
+    assert.equal(position.collegiumInitiativeAccess, "chair");
+  } finally {
+    await React.act(async () => root.unmount());
+    globalThis.fetch = previousFetch;
+    if (previousRemoteApiUrl === undefined) delete process.env.VITE_SMB_REMOTE_API_URL;
+    else process.env.VITE_SMB_REMOTE_API_URL = previousRemoteApiUrl;
+    dom.window.close();
+    restoreDomGlobals(previousGlobals);
+  }
+});
 
 test("assignment source checkboxes combine registries and may all be cleared", async () => {
   const dom = new JSDOM('<div id="root"></div>', { url: "http://127.0.0.1:5173/" });

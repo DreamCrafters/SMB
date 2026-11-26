@@ -1,18 +1,10 @@
 import { useState, type ReactNode } from "react";
-import {
-  collegiumInitiativeStatusLabels,
-  type CollegiumDashboard,
-} from "./contracts/collegiumInitiatives";
-import { formatAmount, formatDate, saveBlob, useServerData } from "./CollegiumShared";
+import type { CollegiumDashboard } from "./contracts/collegiumInitiatives";
+import { formatAmount, formatDate, saveBlob, useInitiativeContour, useServerData } from "./CollegiumShared";
 import { LoadingIndicator } from "./LoadingIndicator";
 import { ManagedTable } from "./ManagedTable";
 import { TableCell, TableHeader } from "./TableCell";
-import {
-  collegiumBoardReportPath,
-  collegiumDashboardPdfPath,
-  downloadCollegiumFile,
-  requestCollegiumDashboard,
-} from "./services/collegiumInitiatives";
+import { downloadCollegiumFile } from "./services/collegiumInitiatives";
 import { readShortUserMessage } from "./services/userFacingMessages";
 
 type InitiativeRef = { id: string; number: string; title: string };
@@ -39,7 +31,7 @@ function share(value: string, max: number) {
   return max > 0 ? `${Math.max(0, (Number(value) / max) * 100)}%` : "0%";
 }
 
-/** Дашборд Коллегии (ТЗ 13.1): все цифры считает сервер по видимым инициативам. */
+/** Дашборд контура (ТЗ 13.1): все цифры считает сервер по видимым инициативам. */
 export function CollegiumDashboardView({
   refreshVersion,
   onOpen,
@@ -47,8 +39,9 @@ export function CollegiumDashboardView({
   refreshVersion: number;
   onOpen: (id: string) => void;
 }) {
+  const { api, contour, labels } = useInitiativeContour();
   const state = useServerData(
-    (signal) => requestCollegiumDashboard(signal),
+    (signal) => api.requestCollegiumDashboard(signal),
     "Не удалось загрузить дашборд.",
     refreshVersion,
   );
@@ -71,7 +64,7 @@ export function CollegiumDashboardView({
       setIsPrinting(false);
     }
   };
-  const printSummary = () => download(collegiumDashboardPdfPath, "Сводка инициатив Коллегии.pdf");
+  const printSummary = () => download(api.collegiumDashboardPdfPath, `Сводка инициатив ${contour.terms.bodyGenitive}.pdf`);
 
   const link = (item: InitiativeRef) => (
     <button className="board-assignment-link" type="button" onClick={() => onOpen(item.id)}>
@@ -97,7 +90,7 @@ export function CollegiumDashboardView({
             className="secondary-button"
             disabled={isPrinting}
             type="button"
-            onClick={() => void download(collegiumBoardReportPath("pdf", quarter), `Отчёт для СД ${quarter}.pdf`)}
+            onClick={() => void download(api.collegiumBoardReportPath("pdf", quarter), `Отчёт для СД ${quarter}.pdf`)}
           >
             PDF
           </button>
@@ -105,7 +98,7 @@ export function CollegiumDashboardView({
             className="secondary-button"
             disabled={isPrinting}
             type="button"
-            onClick={() => void download(collegiumBoardReportPath("xlsx", quarter), `Отчёт для СД ${quarter}.xlsx`)}
+            onClick={() => void download(api.collegiumBoardReportPath("xlsx", quarter), `Отчёт для СД ${quarter}.xlsx`)}
           >
             Excel
           </button>
@@ -180,7 +173,7 @@ export function CollegiumDashboardView({
                 {dashboard.topByEffect.map((item) => (
                   <tr key={item.id}>
                     <TableCell>{link(item)}</TableCell>
-                    <TableCell>{collegiumInitiativeStatusLabels[item.status]}</TableCell>
+                    <TableCell>{labels.statuses[item.status]}</TableCell>
                     <TableCell className="is-number">{formatAmount(item.expectedEffect)}</TableCell>
                   </tr>
                 ))}
@@ -236,6 +229,7 @@ function Tile({ label, value, note, attention = false }: {
 }
 
 function StatusBars({ counts }: { counts: CollegiumDashboard["statusCounts"] }) {
+  const { labels } = useInitiativeContour();
   const max = Math.max(...counts.map(({ count }) => count));
   return (
     <div className="table-scroll">
@@ -249,8 +243,8 @@ function StatusBars({ counts }: { counts: CollegiumDashboard["statusCounts"] }) 
         </thead>
         <tbody>
           {counts.map(({ status, count }) => (
-            <tr key={status} title={`${collegiumInitiativeStatusLabels[status]}: ${count}`}>
-              <TableHeader scope="row">{collegiumInitiativeStatusLabels[status]}</TableHeader>
+            <tr key={status} title={`${labels.statuses[status]}: ${count}`}>
+              <TableHeader scope="row">{labels.statuses[status]}</TableHeader>
               <TableCell aria-hidden="true">
                 <span className="collegium-bar is-planned" style={{ width: share(String(count), max) }} />
               </TableCell>

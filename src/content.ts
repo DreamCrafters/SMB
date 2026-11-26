@@ -2,7 +2,8 @@ import { assignmentInboxSourceOptions, directorAssignmentAccessOptions } from ".
 import { readClientProductName } from "./services/appEnvironment.js";
 import {
   collegiumInitiativeAccessOptions,
-  collegiumInitiativesNavigationItem,
+  initiativeContourIds,
+  initiativeContours,
 } from "../server/src/contracts/collegiumInitiatives.js";
 import type {
   AccountNavigationItem,
@@ -67,6 +68,15 @@ export function formatRailwayWagonAccess(access: RailwayWagonAccess) {
 }
 
 /**
+ * Задача 153: аккаунту, которому доступны оба контура инициатив, левая панель
+ * показывает один пункт; название и описание статичны, не серверные.
+ */
+export const initiativesMergedNavigation = {
+  label: "Инициативы",
+  description: "Идеи, заседания и протоколы",
+};
+
+/**
  * Вкладки, где доступ делится на уровни: галочка выдаёт саму вкладку, а
  * список или галочки рядом — полномочия внутри неё. Каталог общий для формы
  * должности и массового переключателя доступа.
@@ -89,10 +99,11 @@ export const navigationAccessLevels: Partial<Record<AccountNavigationItem, {
     title: "Роли в разделе",
     options: railwayWagonAccessOptions,
   },
-  [collegiumInitiativesNavigationItem]: {
-    title: "Роль в Коллегии",
-    options: collegiumInitiativeAccessOptions,
-  },
+  // Задача 153: уровень вкладки каждого контура инициатив, подписи — из описателя контура.
+  ...Object.fromEntries(initiativeContourIds.map((contourId) => [
+    initiativeContours[contourId].navigationItem,
+    { title: initiativeContours[contourId].terms.levelTitle, options: collegiumInitiativeAccessOptions },
+  ])),
 };
 
 export const shellCopy = {
@@ -245,6 +256,7 @@ export const navigationItemsByAccountType: Record<AccountType, NavigationItem[]>
     },
     { id: "business.collegium_assignments", label: "Поручения Коллегии", description: "Создание и контроль в разделе «Поручения»", state: "active" },
     { id: "business.collegium_initiatives", label: "Инициативы Коллегии", description: "Идеи, заседания и протоколы Коллегии", state: "active" },
+    { id: "business.manager_initiatives", label: "Инициативы Управленцев", description: "Идеи, заседания и протоколы Управленцев", state: "active" },
     {
       id: "business.warehouse_1c",
       label: "Склад 1С",

@@ -12,7 +12,7 @@ test("collegium initiatives repository rejects a stale revision", async () => {
       return [{ affectedRows: 0 }, []];
     },
   } as unknown as DatabasePool;
-  const repository = createCollegiumInitiativesRepository(pool);
+  const repository = createCollegiumInitiativesRepository(pool, "collegium");
 
   await assert.rejects(
     repository.update({
@@ -50,7 +50,7 @@ test("collegium number series increments the yearly counter in one upsert", asyn
     },
   } as unknown as DatabasePool;
 
-  assert.equal(await createCollegiumInitiativesRepository(pool).nextNumber("initiative", 2026), 42);
+  assert.equal(await createCollegiumInitiativesRepository(pool, "collegium").nextNumber("initiative", 2026), 42);
   // The exclusive lock comes from the upsert itself, never from a lock upgrade.
   assert.match(queries[0] ?? "", /on duplicate key update last_value = last_value \+ 1$/u);
   assert.equal(queries.some((sql) => /insert ignore|for update/u.test(sql)), false);
@@ -67,7 +67,7 @@ test("collegium people merge positions and detect the initiatives tab", async ()
     },
   } as unknown as DatabasePool;
 
-  assert.deepEqual(await createCollegiumInitiativesRepository(pool).listPeople(), [
+  assert.deepEqual(await createCollegiumInitiativesRepository(pool, "collegium").listPeople(), [
     { id: "account:u1", displayName: "Иванова А.А.", position: "Экономист / Член Коллегии", hasInitiativesTab: true },
     { id: "account:u2", displayName: "Петров П.П.", position: "Мастер", hasInitiativesTab: false },
   ]);
@@ -81,7 +81,7 @@ test("reminder claims are leased and stop after the attempt limit", async () => 
       return [{ affectedRows: 1 }, []];
     },
   } as unknown as DatabasePool;
-  const claimed = await createCollegiumInitiativesRepository(pool).claimReminder({
+  const claimed = await createCollegiumInitiativesRepository(pool, "collegium").claimReminder({
     kind: "rework", subjectId: "i-1", cycle: "2026-10-05T09:00:00.000Z", targetDate: "2026-10-08",
     offset: 2, userId: "author", channel: "email",
   }, "token-1");
@@ -105,7 +105,7 @@ test("collegium reference returns archived values with flags", async () => {
       ], []];
     },
   } as unknown as DatabasePool;
-  const reference = await createCollegiumInitiativesRepository(pool).listReference();
+  const reference = await createCollegiumInitiativesRepository(pool, "collegium").listReference();
   assert.deepEqual(reference.direction, [
     { code: "production", label: "Производство" },
     { code: "legacy", label: "Старое", archived: true },
@@ -130,7 +130,7 @@ test("every reader normalizes legacy string risks", async () => {
         payload: JSON.stringify({ items: [{ id: "item", snapshot: { revision: 2, card: legacyCard } }] }) }], []];
     },
   } as unknown as DatabasePool;
-  const repository = createCollegiumInitiativesRepository(pool);
+  const repository = createCollegiumInitiativesRepository(pool, "collegium");
   const expected = [{ text: "Срыв поставок", levelCode: "", levelLabel: "" }];
   assert.deepEqual((await repository.read("i"))?.card.risks, expected);
   assert.deepEqual((await repository.listRevisions("i"))[0].card.risks, expected);

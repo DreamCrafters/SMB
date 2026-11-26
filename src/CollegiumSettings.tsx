@@ -8,16 +8,10 @@ import {
   type CollegiumSettings,
   type CollegiumSettingsInput,
 } from "./contracts/collegiumInitiatives";
-import { formatDateTime, useServerData } from "./CollegiumShared";
+import { formatDateTime, useInitiativeContour, useServerData } from "./CollegiumShared";
 import { LoadingIndicator } from "./LoadingIndicator";
 import { ManagedTable } from "./ManagedTable";
 import { TableCell, TableHeader } from "./TableCell";
-import {
-  createCollegiumReference,
-  requestCollegiumSettings,
-  saveCollegiumSettings,
-  updateCollegiumReference,
-} from "./services/collegiumInitiatives";
 import type { ShowToast } from "./services/toastStack";
 import { readShortUserMessage } from "./services/userFacingMessages";
 
@@ -27,9 +21,10 @@ function errorText(error: unknown, fallback: string) {
 
 /** Справочники и настройки модуля (ТЗ 14); права и проверки — на сервере. */
 export function CollegiumSettingsView({ onShowToast }: { onShowToast: ShowToast }) {
+  const { api, contour } = useInitiativeContour();
   const [version, setVersion] = useState(0);
   const state = useServerData(
-    (signal) => requestCollegiumSettings(signal),
+    (signal) => api.requestCollegiumSettings(signal),
     "Не удалось загрузить настройки.",
     version,
   );
@@ -42,7 +37,7 @@ export function CollegiumSettingsView({ onShowToast }: { onShowToast: ShowToast 
         canEdit={state.data.canEditSettings}
         settings={state.data.settings}
         onSaved={() => {
-          onShowToast("Настройки сохранены", "Пороги и параметры Коллегии обновлены", "success");
+          onShowToast("Настройки сохранены", `Пороги и параметры ${contour.terms.bodyGenitive} обновлены`, "success");
           reload();
         }}
       />
@@ -77,6 +72,7 @@ function SettingsForm({ settings, canEdit, onSaved }: {
   canEdit: boolean;
   onSaved: () => void;
 }) {
+  const { api, contour } = useInitiativeContour();
   const [form, setForm] = useState(() => formFromSettings(settings));
   const [message, setMessage] = useState("");
   const [isSaving, setIsSaving] = useState(false);
@@ -87,7 +83,7 @@ function SettingsForm({ settings, canEdit, onSaved }: {
     setIsSaving(true);
     setMessage("");
     try {
-      await saveCollegiumSettings(settings.revision, {
+      await api.saveCollegiumSettings(settings.revision, {
         ...form,
         criticalImportance: form.criticalImportance.split("\n").map((line) => line.trim()).filter(Boolean),
       });
@@ -105,7 +101,7 @@ function SettingsForm({ settings, canEdit, onSaved }: {
       <p className="collegium-note">
         {canEdit
           ? "Пустое поле — «не задано»: условие полного паспорта не срабатывает, NPV не считается."
-          : "Пороги и параметры меняет председатель Коллегии."}
+          : `Пороги и параметры меняет председатель ${contour.terms.bodyGenitive}.`}
       </p>
       <div className="collegium-field-grid">
         {settingsFields.map(([key, label, placeholder]) => (
@@ -159,6 +155,7 @@ function ReferenceEditor({ reference, canEditSignificance, onChanged }: {
   canEditSignificance: boolean;
   onChanged: () => void;
 }) {
+  const { api } = useInitiativeContour();
   const [kind, setKind] = useState<CollegiumReferenceKind>("direction");
   const [label, setLabel] = useState("");
   const [unit, setUnit] = useState("");
@@ -184,12 +181,12 @@ function ReferenceEditor({ reference, canEditSignificance, onChanged }: {
     }
   };
   const update = (code: string, input: CollegiumReferenceUpdateInput) =>
-    run(() => updateCollegiumReference(kind, code, input), "Не удалось изменить значение.");
+    run(() => api.updateCollegiumReference(kind, code, input), "Не удалось изменить значение.");
 
   const add = async (event: FormEvent) => {
     event.preventDefault();
     const added = await run(
-      () => createCollegiumReference({ kind, label, ...(hasUnit ? { unit } : {}) }),
+      () => api.createCollegiumReference({ kind, label, ...(hasUnit ? { unit } : {}) }),
       "Не удалось добавить значение.",
     );
     if (added) {

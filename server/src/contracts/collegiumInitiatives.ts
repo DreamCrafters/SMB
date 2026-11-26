@@ -3,13 +3,13 @@
  * `docs/collegium-initiatives.md`.
  */
 
-export const collegiumInitiativesNavigationItem =
-  "business.collegium_initiatives";
+import { assignmentRegistries, type AssignmentRegistryId } from "./directorAssignments.js";
 
 /**
  * Уровень вкладки — одно иерархическое значение, как у поручений СД:
  * старший уровень включает права младших, поэтому объединение должностей
- * даёт максимум, а уровень читается обратно по старшей capability.
+ * даёт максимум, а уровень читается обратно по старшей capability. Шкала
+ * общая для всех контуров.
  */
 export const collegiumInitiativeAccessLevels = [
   "none",
@@ -33,25 +33,155 @@ export const collegiumInitiativeAccessOptions: ReadonlyArray<{
   { id: "chair", label: "Председатель: допуск и утверждение протокола" },
 ];
 
-export const collegiumInitiativeCapabilities = [
-  "business.view_collegium_initiatives",
-  "business.participate_collegium_initiatives",
-  "business.manage_collegium_initiatives",
-  "business.approve_collegium_initiatives",
-] as const;
+/**
+ * Задача 153: контуры инициатив — параллельные экземпляры одного модуля.
+ * Маршрут, карточка, шкала уровней и правила общие; у каждого контура свои
+ * таблицы, вкладка должности, capability, API, тип рассылки, серии номеров,
+ * коды журнала действий и реестр поручений. Данные и права контуров не
+ * смешиваются: различия — только значения этого описателя, копии кода нет.
+ * Новый контур добавлять сюда, в таблицы репозитория и миграцией.
+ */
+export const initiativeContours = {
+  collegium: {
+    id: "collegium",
+    navigationItem: "business.collegium_initiatives",
+    /** Поле уровня вкладки в контракте должности (API и форма должности). */
+    positionAccessField: "collegiumInitiativeAccess",
+    /** Capability по уровням вкладки; уровень включает все младшие. */
+    capabilities: {
+      view: "business.view_collegium_initiatives",
+      participant: "business.participate_collegium_initiatives",
+      secretary: "business.manage_collegium_initiatives",
+      chair: "business.approve_collegium_initiatives",
+    },
+    apiPaths: {
+      initiatives: "/api/collegium-initiatives",
+      meetings: "/api/collegium-meetings",
+      settings: "/api/collegium-settings",
+      effectGroups: "/api/collegium-effect-groups",
+    },
+    notificationType: "collegium_initiatives",
+    /** Реестр, в котором создаются поручения из инициатив контура. */
+    assignmentRegistryId: "collegium",
+    /** Префиксы кодов действий и типов объектов журнала действий. */
+    auditPrefixes: {
+      initiative: "collegium_initiative",
+      meeting: "collegium_meeting",
+      settings: "collegium_settings",
+      reference: "collegium_reference",
+    },
+    /** Серии номеров: инициатива `И-ГГГГ-NNNN`, заседание `КЗ-ГГГГ-NN`. */
+    numberPrefixes: { initiative: "И", meeting: "КЗ" },
+    title: "Инициативы Коллегии",
+    terms: {
+      body: "Коллегия",
+      bodyGenitive: "Коллегии",
+      bodyInstrumental: "Коллегией",
+      /** «Вынести (куда)»: для вынесения на Коллегию. */
+      submitTarget: "на Коллегию",
+      /** Кто раздаёт роли: обладатель уровня участника и выше. */
+      member: "член Коллегии",
+      participant: "участник Коллегии",
+      /** Подпись выбора уровня в форме должности. */
+      levelTitle: "Роль в Коллегии",
+    },
+  },
+  managers: {
+    id: "managers",
+    navigationItem: "business.manager_initiatives",
+    positionAccessField: "managerInitiativeAccess",
+    capabilities: {
+      view: "business.view_manager_initiatives",
+      participant: "business.participate_manager_initiatives",
+      secretary: "business.manage_manager_initiatives",
+      chair: "business.approve_manager_initiatives",
+    },
+    apiPaths: {
+      initiatives: "/api/manager-initiatives",
+      meetings: "/api/manager-initiative-meetings",
+      settings: "/api/manager-initiative-settings",
+      effectGroups: "/api/manager-initiative-effect-groups",
+    },
+    notificationType: "manager_initiatives",
+    assignmentRegistryId: "director",
+    auditPrefixes: {
+      initiative: "manager_initiative",
+      meeting: "manager_initiative_meeting",
+      settings: "manager_initiative_settings",
+      reference: "manager_initiative_reference",
+    },
+    numberPrefixes: { initiative: "ИУ", meeting: "УЗ" },
+    title: "Инициативы Управленцев",
+    terms: {
+      body: "Управленцы",
+      bodyGenitive: "Управленцев",
+      bodyInstrumental: "Управленцами",
+      submitTarget: "на заседание Управленцев",
+      member: "участник Инициатив Управленцев",
+      participant: "участник Инициатив Управленцев",
+      levelTitle: "Роль в Инициативах Управленцев",
+    },
+  },
+} as const satisfies Record<string, {
+  id: string;
+  navigationItem: string;
+  positionAccessField: string;
+  capabilities: Record<Exclude<CollegiumInitiativeAccess, "none">, string>;
+  apiPaths: Record<"initiatives" | "meetings" | "settings" | "effectGroups", string>;
+  notificationType: string;
+  assignmentRegistryId: AssignmentRegistryId;
+  auditPrefixes: Record<"initiative" | "meeting" | "settings" | "reference", string>;
+  numberPrefixes: Record<"initiative" | "meeting", string>;
+  title: string;
+  terms: Record<"body" | "bodyGenitive" | "bodyInstrumental" | "submitTarget" | "member" | "participant" | "levelTitle", string>;
+}>;
+
+export type InitiativeContourId = keyof typeof initiativeContours;
+export type InitiativeContour = (typeof initiativeContours)[InitiativeContourId];
+export const initiativeContourIds = Object.keys(initiativeContours) as InitiativeContourId[];
+
+/** Неизвестный контур — ошибка, а не молчаливый переход к данным другого контура. */
+export function readInitiativeContour(contourId: unknown): InitiativeContour {
+  if (!initiativeContourIds.includes(contourId as InitiativeContourId)) {
+    throw new Error("Unknown initiative contour.");
+  }
+  return initiativeContours[contourId as InitiativeContourId];
+}
+
+export type InitiativeNavigationItem = InitiativeContour["navigationItem"];
+export const initiativeNavigationItems = initiativeContourIds.map(
+  (id) => initiativeContours[id].navigationItem,
+) as InitiativeNavigationItem[];
+
+/** Контур вкладки должности; у остальных вкладок контура нет. */
+export function readInitiativeContourByNavigationItem(
+  navigationItem: string,
+): InitiativeContour | undefined {
+  return initiativeContourIds
+    .map((id) => initiativeContours[id])
+    .find((contour) => contour.navigationItem === navigationItem);
+}
+
+/** Контур, инициативы которого создают поручения в этом реестре. */
+export function readInitiativeContourByAssignmentRegistry(
+  registryId: AssignmentRegistryId,
+): InitiativeContour | undefined {
+  return initiativeContourIds
+    .map((id) => initiativeContours[id])
+    .find((contour) => contour.assignmentRegistryId === registryId);
+}
+
+/** Реестр поручений контура: его название и родительный падеж идут в тексты. */
+export function readInitiativeAssignmentRegistry(contourId: InitiativeContourId) {
+  return assignmentRegistries[initiativeContours[contourId].assignmentRegistryId];
+}
 
 export type CollegiumInitiativeCapability =
-  (typeof collegiumInitiativeCapabilities)[number];
+  InitiativeContour["capabilities"][Exclude<CollegiumInitiativeAccess, "none">];
 
-const capabilityByLevel = {
-  view: "business.view_collegium_initiatives",
-  participant: "business.participate_collegium_initiatives",
-  secretary: "business.manage_collegium_initiatives",
-  chair: "business.approve_collegium_initiatives",
-} as const satisfies Record<
-  Exclude<CollegiumInitiativeAccess, "none">,
-  CollegiumInitiativeCapability
->;
+export const collegiumInitiativeCapabilities = initiativeContourIds.flatMap(
+  (id) => Object.values(initiativeContours[id].capabilities),
+) as CollegiumInitiativeCapability[];
 
 const rankedLevels = ["view", "participant", "secretary", "chair"] as const;
 
@@ -63,29 +193,50 @@ export function isCollegiumInitiativeAccess(
   );
 }
 
-/** Кумулятивный набор capability уровня: `chair` включает все младшие. */
-export function resolveCollegiumInitiativeCapabilities(
+/** Кумулятивный набор capability уровня контура: `chair` включает все младшие. */
+export function resolveInitiativeCapabilities(
+  contourId: InitiativeContourId,
   access: CollegiumInitiativeAccess,
 ): CollegiumInitiativeCapability[] {
   if (access === "none") return [];
+  const { capabilities } = initiativeContours[contourId];
   const rank = rankedLevels.indexOf(access);
   return rankedLevels
     .slice(0, rank + 1)
-    .map((level) => capabilityByLevel[level]);
+    .map((level) => capabilities[level]);
 }
 
-/** Уровень читается по старшей capability; без вкладки уровня нет. */
-export function readCollegiumInitiativeAccess(
+/** Уровень контура читается по старшей capability; без вкладки уровня нет. */
+export function readInitiativeAccess(
+  contourId: InitiativeContourId,
   capabilities: readonly string[],
   navigationItems: readonly string[],
 ): CollegiumInitiativeAccess {
-  if (!navigationItems.includes(collegiumInitiativesNavigationItem)) {
+  const contour = initiativeContours[contourId];
+  if (!navigationItems.includes(contour.navigationItem)) {
     return "none";
   }
   for (const level of [...rankedLevels].reverse()) {
-    if (capabilities.includes(capabilityByLevel[level])) return level;
+    if (capabilities.includes(contour.capabilities[level])) return level;
   }
   return "view";
+}
+
+/** Поле уровня вкладки контура в записи должности и в теле запроса формы должности. */
+export type InitiativePositionAccessField = InitiativeContour["positionAccessField"];
+
+/** Уровни всех контуров у должности; поле каждого контура обязательно. */
+export type InitiativePositionAccess = Record<InitiativePositionAccessField, CollegiumInitiativeAccess>;
+
+/** Уровни всех контуров читаются обратно по capability и вкладкам должности. */
+export function readInitiativePositionAccess(
+  capabilities: readonly string[],
+  navigationItems: readonly string[],
+): InitiativePositionAccess {
+  return Object.fromEntries(initiativeContourIds.map((id) => [
+    initiativeContours[id].positionAccessField,
+    readInitiativeAccess(id, capabilities, navigationItems),
+  ])) as InitiativePositionAccess;
 }
 
 export const collegiumInitiativeStatuses = [
@@ -111,15 +262,18 @@ export const collegiumInitiativeStatuses = [
 export type CollegiumInitiativeStatus =
   (typeof collegiumInitiativeStatuses)[number];
 
+/**
+ * Подписи статусов, одинаковые во всех контурах. Статус «В повестке …» называет
+ * орган контура: полный набор — `initiativeContourLabels[контур].statuses`.
+ */
 export const collegiumInitiativeStatusLabels: Record<
-  CollegiumInitiativeStatus,
+  Exclude<CollegiumInitiativeStatus, "on_agenda">,
   string
 > = {
   draft: "Черновик",
   preliminary_review: "На предварительной оценке",
   rework: "На доработке",
   ready: "Готова к рассмотрению",
-  on_agenda: "В повестке Коллегии",
   in_discussion: "На обсуждении",
   needs_elaboration: "Требуется дополнительная проработка",
   approved_pilot: "Одобрена к пилоту",
@@ -420,8 +574,12 @@ export type CollegiumPassport = Record<CollegiumPassportTextField, string> &
     overrides: Partial<Record<CollegiumEconomicsOverrideField, { value: string; explanation: string }>>;
   };
 
+export type CollegiumPassportLabelField =
+  CollegiumPassportTextField | CollegiumPassportAmountField | CollegiumPassportScenarioField | "schedule" | "milestones";
+
+/** Без «Проекта решения …»: он называет орган контура, см. `initiativeContourLabels`. */
 export const collegiumPassportFieldLabels: Record<
-  CollegiumPassportTextField | CollegiumPassportAmountField | CollegiumPassportScenarioField | "schedule" | "milestones",
+  Exclude<CollegiumPassportLabelField, "draftDecision">,
   string
 > = {
   alternatives: "Альтернативы, включая «ничего не делать»",
@@ -432,7 +590,6 @@ export const collegiumPassportFieldLabels: Record<
   pilotStopConditions: "Стоп-условия пилота",
   requiredAssignments: "Необходимые поручения",
   ceoPosition: "Позиция генерального директора",
-  draftDecision: "Проект решения Коллегии или Совета директоров",
   revenueForecast: "Прогноз выручки в год, ₽",
   marginalIncomeForecast: "Дополнительный маржинальный доход в год, ₽",
   costSavingForecast: "Экономия затрат в год, ₽",
@@ -601,9 +758,12 @@ export type CollegiumInitiativeSaveRequest = {
   comment?: string;
 };
 
-/** Подписи полей для формы, истории правок и списка незаполненных. */
+/**
+ * Подписи полей для формы, истории правок и списка незаполненных. Без «Что
+ * требуется от …»: подпись называет орган контура, см. `initiativeContourLabels`.
+ */
 export const collegiumInitiativeFieldLabels: Record<
-  keyof CollegiumInitiativeCardInput,
+  Exclude<keyof CollegiumInitiativeCardInput, "requestedDecision">,
   string
 > = {
   title: "Наименование идеи",
@@ -636,13 +796,10 @@ export const collegiumInitiativeFieldLabels: Record<
   kpiCriterion: "Критерий успеха",
   kpiSource: "Источник KPI",
   risks: "Топ-3 риска",
-  requestedDecision: "Что требуется от Коллегии",
   changesTechnology: "Меняется технология, рецептура, спецификация или контроль качества",
   newProductOrMarket: "Новый продукт, рынок или ключевой клиент",
   boardDecisionRequired: "Требуется решение Совета директоров",
 };
-
-export const collegiumInitiativesApiPath = "/api/collegium-initiatives";
 
 /** Действия маршрута среза 2; решения Коллегии применяются протоколом. */
 export const collegiumInitiativeActions = [
@@ -873,8 +1030,6 @@ export type CollegiumEffectSnapshot = Pick<
   "effectFacts" | "verifiers" | "verification" | "effectConfirmation" | "effectOutcome" | "effectShares"
 >;
 
-export const collegiumEffectGroupsApiPath = "/api/collegium-effect-groups";
-
 /** Единственный факт совместного эффекта; участникам копируется в `effectFacts`. */
 export type CollegiumEffectGroupFact = CollegiumEffectFactInput & {
   version: number;
@@ -989,13 +1144,15 @@ export const collegiumAgendaEvents = [
 
 export type CollegiumAgendaEvent = (typeof collegiumAgendaEvents)[number];
 
-export const collegiumAgendaEventLabels: Record<CollegiumAgendaEvent, string> = {
+/** Без событий, называющих орган и реестр контура: см. `initiativeContourLabels`. */
+export const collegiumAgendaEventLabels: Record<
+  Exclude<CollegiumAgendaEvent, "meeting_decision" | "assignment_created">,
+  string
+> = {
   add_to_agenda: "Включена в повестку",
   remove_from_agenda: "Снята с повестки",
   start_discussion: "Начато обсуждение",
-  meeting_decision: "Решение Коллегии по протоколу",
   meeting_cancelled: "Заседание отменено",
-  assignment_created: "Создано поручение Коллегии",
 };
 
 /** Решения, которые Коллегия принимает по вопросу повестки. */
@@ -1135,9 +1292,6 @@ export type CollegiumInitiativeLastDecision = {
   decision: CollegiumMeetingDecision;
 };
 
-export const collegiumMeetingsApiPath = "/api/collegium-meetings";
-export const collegiumSettingsApiPath = "/api/collegium-settings";
-
 /**
  * Настройки модуля (ТЗ 14). Пустая строка или пустой список — «не задано»:
  * условие полного паспорта не срабатывает, NPV не считается, в отчёт СД идут
@@ -1255,9 +1409,9 @@ export const collegiumInitiativeStages = [
   "closed",
 ] as const;
 export type CollegiumInitiativeStage = (typeof collegiumInitiativeStages)[number];
-export const collegiumInitiativeStageLabels: Record<CollegiumInitiativeStage, string> = {
+/** Без стадии рассмотрения: она называет орган контура, см. `initiativeContourLabels`. */
+export const collegiumInitiativeStageLabels: Record<Exclude<CollegiumInitiativeStage, "collegium">, string> = {
   preparation: "Подготовка",
-  collegium: "Рассмотрение Коллегией и СД",
   implementation: "Пилот и внедрение",
   result: "Подтверждение результата",
   suspended: "Приостановлены",
@@ -1411,3 +1565,40 @@ export type CollegiumBoardReport = {
     critical: boolean;
   }>;
 };
+
+/**
+ * Задача 153: подписи, в которых назван орган или реестр поручений контура.
+ * Полные наборы читать только отсюда: общие записи выше этих ключей не
+ * содержат, поэтому поиск подписи по произвольному ключу без контура не
+ * компилируется.
+ */
+export type InitiativeContourLabels = {
+  statuses: Record<CollegiumInitiativeStatus, string>;
+  fields: Record<keyof CollegiumInitiativeCardInput, string>;
+  passportFields: Record<CollegiumPassportLabelField, string>;
+  agendaEvents: Record<CollegiumAgendaEvent, string>;
+  stages: Record<CollegiumInitiativeStage, string>;
+};
+
+function buildInitiativeContourLabels(contour: InitiativeContour): InitiativeContourLabels {
+  const { bodyGenitive, bodyInstrumental } = contour.terms;
+  const registry = assignmentRegistries[contour.assignmentRegistryId];
+  return {
+    statuses: { ...collegiumInitiativeStatusLabels, on_agenda: `В повестке ${bodyGenitive}` },
+    fields: { ...collegiumInitiativeFieldLabels, requestedDecision: `Что требуется от ${bodyGenitive}` },
+    passportFields: {
+      ...collegiumPassportFieldLabels,
+      draftDecision: `Проект решения ${bodyGenitive} или Совета директоров`,
+    },
+    agendaEvents: {
+      ...collegiumAgendaEventLabels,
+      meeting_decision: `Решение ${bodyGenitive} по протоколу`,
+      assignment_created: `Создано поручение ${registry.ownerGenitive}`,
+    },
+    stages: { ...collegiumInitiativeStageLabels, collegium: `Рассмотрение ${bodyInstrumental} и СД` },
+  };
+}
+
+export const initiativeContourLabels = Object.fromEntries(
+  initiativeContourIds.map((id) => [id, buildInitiativeContourLabels(initiativeContours[id])]),
+) as Record<InitiativeContourId, InitiativeContourLabels>;

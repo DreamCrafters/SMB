@@ -6,14 +6,16 @@ import {
   collegiumEffectPeriodLabels,
   collegiumEffectStatusLabels,
   collegiumPassportAmountFields,
-  collegiumPassportFieldLabels,
   collegiumPassportScenarioFields,
-  collegiumInitiativeStatusLabels,
   collegiumMeetingFormatLabels,
   collegiumMeetingStatusLabels,
   collegiumRecurringPeriodLabels,
   collegiumResultConclusionLabels,
   collegiumYesNoLabels,
+  initiativeContourLabels,
+  readInitiativeContour,
+  type InitiativeContourId,
+  type InitiativeContourLabels,
   type CollegiumBoardReport,
   type CollegiumDashboard,
   type CollegiumInitiative,
@@ -77,6 +79,10 @@ function risks(card: CollegiumInitiative["card"]) {
     .join("; ");
 }
 
+/** «Решение …» в заголовках и ячейках: орган контура (задача 153). */
+const decisionTitle = (contourId: InitiativeContourId) =>
+  `Решение ${readInitiativeContour(contourId).terms.bodyGenitive}`;
+
 function decision(initiative: CollegiumInitiative) {
   const last = initiative.workflow.lastDecision;
   return last === undefined
@@ -86,13 +92,15 @@ function decision(initiative: CollegiumInitiative) {
 
 /** Реестр инициатив в Excel: те же строки, что видит пользователь по фильтрам. */
 export function buildCollegiumRegistryXlsx(
+  contourId: InitiativeContourId,
   initiatives: readonly CollegiumInitiative[],
   name: Names,
   overdueIds: ReadonlySet<string>,
   passportRequiredIds: ReadonlySet<string> = new Set(),
 ) {
+  const statuses = initiativeContourLabels[contourId].statuses;
   return buildXlsxWorkbook([{
-    name: "Инициативы Коллегии",
+    name: readInitiativeContour(contourId).title,
     columns: [
       { header: "Номер", width: 14 },
       { header: "Дата создания", width: 13 },
@@ -118,7 +126,7 @@ export function buildCollegiumRegistryXlsx(
       { header: "Плановое начало", width: 13 },
       { header: "Плановый результат", width: 13 },
       { header: "Критерий успеха", width: 30 },
-      { header: "Решение Коллегии", width: 34 },
+      { header: decisionTitle(contourId), width: 34 },
       { header: "Подтверждённый эффект, ₽", width: 18 },
       { header: "Вывод", width: 18 },
       { header: "Просрочка поручений", width: 12 },
@@ -132,7 +140,7 @@ export function buildCollegiumRegistryXlsx(
         initiative.number,
         date(initiative.createdAt),
         card.title,
-        collegiumInitiativeStatusLabels[initiative.status],
+        statuses[initiative.status],
         card.directionLabel,
         card.effectTypeLabels.join(", "),
         name(card.initiatorId),
@@ -170,19 +178,22 @@ const baseDocument = {
 };
 
 export async function renderCollegiumRegistryPdf(
+  contourId: InitiativeContourId,
   initiatives: readonly CollegiumInitiative[],
   name: Names,
   overdueIds: ReadonlySet<string>,
 ) {
-  const header = ["Номер", "Наименование", "Статус", "Владелец", "Ожидаемый эффект", "Срок", "Решение Коллегии"]
+  const statuses = initiativeContourLabels[contourId].statuses;
+  const registryTitle = `Реестр инициатив ${readInitiativeContour(contourId).terms.bodyGenitive}`;
+  const header = ["Номер", "Наименование", "Статус", "Владелец", "Ожидаемый эффект", "Срок", decisionTitle(contourId)]
     .map((text) => ({ text, bold: true, fillColor: "#eeeeee" }));
   return renderPdfDocument({
     ...baseDocument,
     pageOrientation: "landscape",
     pageMargins: [30, 30, 30, 40],
-    info: { title: "Реестр инициатив Коллегии" },
+    info: { title: registryTitle },
     content: [
-      { text: "Реестр инициатив Коллегии", bold: true, fontSize: 15, margin: [0, 0, 0, 4] },
+      { text: registryTitle, bold: true, fontSize: 15, margin: [0, 0, 0, 4] },
       { text: `Инициатив: ${initiatives.length}`, margin: [0, 0, 0, 10] },
       {
         table: {
@@ -193,7 +204,7 @@ export async function renderCollegiumRegistryPdf(
             ...initiatives.map((initiative) => [
               initiative.number,
               initiative.card.title,
-              `${collegiumInitiativeStatusLabels[initiative.status]}${overdueIds.has(initiative.id) ? "\nпросрочены поручения" : ""}`,
+              `${statuses[initiative.status]}${overdueIds.has(initiative.id) ? "\nпросрочены поручения" : ""}`,
               name(initiative.card.ownerId) || "—",
               money(initiative.card.expectedEffectAmount) || "—",
               date(initiative.card.plannedResult) || "—",
@@ -209,9 +220,12 @@ export async function renderCollegiumRegistryPdf(
 
 /** Печатная форма карточки идеи (ТЗ 13.2). */
 export async function renderCollegiumInitiativeCardPdf(
+  contourId: InitiativeContourId,
   detail: CollegiumInitiativeDetailResponse,
   name: Names,
 ) {
+  const contourLabels = initiativeContourLabels[contourId];
+  const { bodyGenitive } = readInitiativeContour(contourId).terms;
   const { initiative } = detail;
   const { card } = initiative;
   const row = (label: string, value: string) => [
@@ -234,7 +248,7 @@ export async function renderCollegiumInitiativeCardPdf(
     content: [
       { text: `Инициатива ${initiative.number}`, bold: true, fontSize: 14 },
       { text: card.title, fontSize: 12, margin: [0, 2, 0, 2] },
-      { text: `Статус: ${collegiumInitiativeStatusLabels[initiative.status]} · создана ${date(initiative.createdAt)}`, margin: [0, 0, 0, 4] },
+      { text: `Статус: ${contourLabels.statuses[initiative.status]} · создана ${date(initiative.createdAt)}`, margin: [0, 0, 0, 4] },
       ...section("Идентификация", [
         ["Инициатор", name(card.initiatorId)],
         ["Направление", card.directionLabel],
@@ -272,14 +286,14 @@ export async function renderCollegiumInitiativeCardPdf(
         ["Критерий успеха", card.kpiCriterion],
         ["Источник KPI", card.kpiSource],
         ["Ключевые риски", risks(card)],
-        ["Требуется от Коллегии", card.requestedDecision === "" ? "" : collegiumDecisionLabels[card.requestedDecision]],
+        [`Требуется от ${bodyGenitive}`, card.requestedDecision === "" ? "" : collegiumDecisionLabels[card.requestedDecision]],
         ["Меняется технология или контроль качества", yesNo(card.changesTechnology)],
         ["Новый продукт, рынок или клиент", yesNo(card.newProductOrMarket)],
         ["Требуется решение СД", yesNo(card.boardDecisionRequired)],
       ]),
-      ...(card.passport === undefined ? [] : passportSections(card.passport, section)),
+      ...(card.passport === undefined ? [] : passportSections(contourLabels.passportFields, card.passport, section)),
       ...section("Решение и исполнение", [
-        ["Решение Коллегии", decision(initiative)],
+        [decisionTitle(contourId), decision(initiative)],
         ["Поручения", detail.linkedAssignments.map((assignment) =>
           `${assignment.number}: ${assignmentStatusLabels[assignment.status as DirectorAssignment["status"]] ?? assignment.status}, срок ${date(assignment.deadline)}`).join("\n")],
         ["Фактический результат", result?.description ?? ""],
@@ -296,10 +310,10 @@ export async function renderCollegiumInitiativeCardPdf(
 }
 
 function passportSections(
+  label: InitiativeContourLabels["passportFields"],
   passport: CollegiumPassport,
   section: (title: string, rows: Array<[string, string]>) => unknown[],
 ) {
-  const label = collegiumPassportFieldLabels;
   const signed = (value: string) => (value.startsWith("-") ? `−${money(value.slice(1))}` : money(value));
   return [
     ...section("Полный паспорт: альтернативы и прогноз", [
@@ -333,7 +347,7 @@ function passportSections(
 }
 
 /** Протокол заседания; неутверждённый печатается с пометкой «Проект». */
-export async function renderCollegiumProtocolPdf(meeting: CollegiumMeeting) {
+export async function renderCollegiumProtocolPdf(contourId: InitiativeContourId, meeting: CollegiumMeeting) {
   const protocol = meeting.protocol;
   const isApproved = protocol.approvedAt !== undefined;
   return renderPdfDocument({
@@ -344,7 +358,7 @@ export async function renderCollegiumProtocolPdf(meeting: CollegiumMeeting) {
     info: { title: `Протокол ${meeting.number}` },
     ...(isApproved ? {} : { watermark: { text: "ПРОЕКТ", opacity: 0.08, bold: true } }),
     content: [
-      { text: protocol.text === "" ? `Протокол заседания Коллегии № ${meeting.number}` : protocol.text, preserveLeadingSpaces: true },
+      { text: protocol.text === "" ? `Протокол заседания ${readInitiativeContour(contourId).terms.bodyGenitive} № ${meeting.number}` : protocol.text, preserveLeadingSpaces: true },
       {
         text: isApproved
           ? `Утверждён ${date(protocol.approvedAt)}: ${protocol.approvedByDisplayName ?? ""}`
@@ -356,8 +370,10 @@ export async function renderCollegiumProtocolPdf(meeting: CollegiumMeeting) {
   });
 }
 
-/** Печатная сводка дашборда Коллегии (ТЗ 13.1): те же цифры, что на экране. */
-export async function renderCollegiumDashboardPdf(dashboard: CollegiumDashboard) {
+/** Печатная сводка дашборда контура (ТЗ 13.1): те же цифры, что на экране. */
+export async function renderCollegiumDashboardPdf(contourId: InitiativeContourId, dashboard: CollegiumDashboard) {
+  const statuses = initiativeContourLabels[contourId].statuses;
+  const dashboardTitle = `Сводка инициатив ${readInitiativeContour(contourId).terms.bodyGenitive}`;
   const table = (header: string[], widths: Array<number | string>, rows: string[][]) => ({
     table: {
       headerRows: 1,
@@ -375,9 +391,9 @@ export async function renderCollegiumDashboardPdf(dashboard: CollegiumDashboard)
     ...baseDocument,
     pageOrientation: "portrait",
     pageMargins: [40, 40, 40, 45],
-    info: { title: "Сводка инициатив Коллегии" },
+    info: { title: dashboardTitle },
     content: [
-      { text: "Сводка инициатив Коллегии", bold: true, fontSize: 14 },
+      { text: dashboardTitle, bold: true, fontSize: 14 },
       { text: `На ${date(dashboard.generatedOn)} · инициатив: ${dashboard.total}`, margin: [0, 2, 0, 4] },
       table(["Показатель", "Значение"], ["*", 120], [
         ["Ожидают предварительной оценки", String(dashboard.awaitingReview)],
@@ -390,7 +406,7 @@ export async function renderCollegiumDashboardPdf(dashboard: CollegiumDashboard)
       ]),
       heading("Инициативы по статусам"),
       table(["Статус", "Количество"], ["*", 120], dashboard.statusCounts.map((entry) =>
-        [collegiumInitiativeStatusLabels[entry.status], String(entry.count)])),
+        [statuses[entry.status], String(entry.count)])),
       ...(dashboard.effectByDirection.length === 0 ? [] : [
         heading("Эффект по направлениям"),
         table(["Направление", "Плановый", "Подтверждённый"], ["*", 110, 110], dashboard.effectByDirection.map((entry) =>
@@ -407,7 +423,7 @@ export async function renderCollegiumDashboardPdf(dashboard: CollegiumDashboard)
       ...(dashboard.topByEffect.length === 0 ? [] : [
         heading("Топ-10 по ожидаемому эффекту"),
         table(["Номер", "Наименование", "Статус", "Эффект"], [62, "*", 110, 90], dashboard.topByEffect.map((item) =>
-          [item.number, item.title, collegiumInitiativeStatusLabels[item.status], money(item.expectedEffect)])),
+          [item.number, item.title, statuses[item.status], money(item.expectedEffect)])),
       ]),
       ...(dashboard.topRisks.length === 0 ? [] : [
         heading("Топ-10 рисков"),
@@ -422,11 +438,11 @@ function signedMoney(value: string) {
   return value.startsWith("-") ? `−${money(value.slice(1))}` : money(value);
 }
 
-const boardReportTitle = (report: CollegiumBoardReport) =>
-  `Отчёт по инициативам Коллегии для Совета директоров, ${report.quarter.replace("-Q", ", квартал ")}`;
+const boardReportTitle = (contourId: InitiativeContourId, report: CollegiumBoardReport) =>
+  `Отчёт по инициативам ${readInitiativeContour(contourId).terms.bodyGenitive} для Совета директоров, ${report.quarter.replace("-Q", ", квартал ")}`;
 
 /** Квартальный отчёт для СД (ТЗ 13.3), печатная форма. */
-export async function renderCollegiumBoardReportPdf(report: CollegiumBoardReport) {
+export async function renderCollegiumBoardReportPdf(contourId: InitiativeContourId, report: CollegiumBoardReport) {
   const table = (header: string[], widths: Array<number | string>, rows: string[][]) => ({
     table: { headerRows: 1, widths, body: [header.map((text) => ({ text, bold: true, fillColor: "#eeeeee" })), ...rows] },
     layout: { paddingTop: () => 3, paddingBottom: () => 3 },
@@ -437,9 +453,9 @@ export async function renderCollegiumBoardReportPdf(report: CollegiumBoardReport
     ...baseDocument,
     pageOrientation: "portrait",
     pageMargins: [40, 40, 40, 45],
-    info: { title: boardReportTitle(report) },
+    info: { title: boardReportTitle(contourId, report) },
     content: [
-      { text: boardReportTitle(report), bold: true, fontSize: 14 },
+      { text: boardReportTitle(contourId, report), bold: true, fontSize: 14 },
       { text: `Период ${date(report.from)} — ${date(report.to)}; состояние на ${date(report.asOf)}`, margin: [0, 2, 0, 4] },
       table(["Показатель", "Значение"], ["*", 140], [
         ["Инициатив в портфеле", String(report.total)],
@@ -469,7 +485,7 @@ export async function renderCollegiumBoardReportPdf(report: CollegiumBoardReport
   });
 }
 
-export function buildCollegiumBoardReportXlsx(report: CollegiumBoardReport) {
+export function buildCollegiumBoardReportXlsx(contourId: InitiativeContourId, report: CollegiumBoardReport) {
   return buildXlsxWorkbook([
     {
       name: "Сводка",
@@ -520,7 +536,8 @@ export function buildCollegiumBoardReportXlsx(report: CollegiumBoardReport) {
 }
 
 /** Материалы для СД по инициативе (сценарий 2 ТЗ): паспорт, расчёты, позиция ГД, проект решения. */
-export async function renderCollegiumBoardMaterialsPdf(detail: CollegiumInitiativeDetailResponse, name: Names) {
+export async function renderCollegiumBoardMaterialsPdf(contourId: InitiativeContourId, detail: CollegiumInitiativeDetailResponse, name: Names) {
+  const contourLabels = initiativeContourLabels[contourId];
   const { initiative, economics } = detail;
   const { card } = initiative;
   const passport = card.passport;
@@ -529,7 +546,7 @@ export async function renderCollegiumBoardMaterialsPdf(detail: CollegiumInitiati
     { text: title, bold: true, fontSize: 11, margin: [0, 10, 0, 4] },
     { table: { widths: [170, "*"], body: rows.map(([label, value]) => row(label, value)) }, layout: { paddingTop: () => 3, paddingBottom: () => 3 } },
   ];
-  const label = collegiumPassportFieldLabels;
+  const label = contourLabels.passportFields;
   return renderPdfDocument({
     ...baseDocument,
     pageOrientation: "portrait",
@@ -539,7 +556,7 @@ export async function renderCollegiumBoardMaterialsPdf(detail: CollegiumInitiati
     content: [
       { text: "Материалы для Совета директоров", bold: true, fontSize: 14 },
       { text: `Инициатива ${initiative.number} «${card.title}»`, fontSize: 12, margin: [0, 2, 0, 2] },
-      { text: `Статус: ${collegiumInitiativeStatusLabels[initiative.status]} · ${decision(initiative) || "решения Коллегии ещё нет"}`, margin: [0, 0, 0, 4] },
+      { text: `Статус: ${contourLabels.statuses[initiative.status]} · ${decision(initiative) || `решения ${readInitiativeContour(contourId).terms.bodyGenitive} ещё нет`}`, margin: [0, 0, 0, 4] },
       ...section("Суть", [
         ["Проблема / возможность", card.problem],
         ["Предлагаемое решение", card.solution],

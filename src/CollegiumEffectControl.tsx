@@ -12,18 +12,10 @@ import {
   type CollegiumInitiativeDetailResponse,
   type CollegiumPerson,
 } from "./contracts/collegiumInitiatives";
-import { formatAmount, formatDateTime } from "./CollegiumShared";
+import { formatAmount, formatDateTime, useInitiativeContour } from "./CollegiumShared";
 import { formatSignedAmount } from "./CollegiumPassport";
 import { ManagedTable } from "./ManagedTable";
 import { TableCell, TableHeader } from "./TableCell";
-import {
-  assignCollegiumRoles,
-  recordCollegiumEffectGroupFact,
-  saveCollegiumEffectGroup,
-  recordCollegiumConclusion,
-  recordCollegiumEffectFact,
-  recordCollegiumEffectVerdict,
-} from "./services/collegiumInitiatives";
 import { readShortUserMessage } from "./services/userFacingMessages";
 
 function errorText(error: unknown, fallback: string) {
@@ -37,6 +29,7 @@ export function EffectControlSection({ detail, people, userId, onChanged }: {
   userId: string;
   onChanged: () => void;
 }) {
+  const { api } = useInitiativeContour();
   const { initiative, effectControl: control } = detail;
   const workflow = initiative.workflow;
   const hasAnything = control.rows.some((row) => row.fact !== undefined) ||
@@ -63,7 +56,7 @@ export function EffectControlSection({ detail, people, userId, onChanged }: {
     }
   };
   const sign = (row: CollegiumEffectControlRow, verdict: "confirmed" | "not_confirmed", comment = "") =>
-    run(() => recordCollegiumEffectVerdict(initiative.id, row.effectId, {
+    run(() => api.recordCollegiumEffectVerdict(initiative.id, row.effectId, {
       revision: initiative.revision, factVersion: row.fact!.version, verdict, comment,
     }), "Не удалось сохранить подпись.");
 
@@ -98,7 +91,7 @@ export function EffectControlSection({ detail, people, userId, onChanged }: {
           initial={workflow.verification?.[control.verifierRole]?.text ?? ""}
           submitLabel="Сохранить заключение"
           onCancel={() => setEditing(undefined)}
-          onSubmit={(text) => run(() => recordCollegiumConclusion(initiative.id, {
+          onSubmit={(text) => run(() => api.recordCollegiumConclusion(initiative.id, {
             revision: initiative.revision, role: control.verifierRole!, text,
           }), "Не удалось сохранить заключение.")}
         />
@@ -177,7 +170,7 @@ export function EffectControlSection({ detail, people, userId, onChanged }: {
           row={control.rows.find((row) => row.effectId === editing.fact)!}
           onCancel={() => setEditing(undefined)}
           onSubmit={(body) => run(
-            () => recordCollegiumEffectFact(initiative.id, editing.fact, { revision: initiative.revision, ...body }),
+            () => api.recordCollegiumEffectFact(initiative.id, editing.fact, { revision: initiative.revision, ...body }),
             "Не удалось сохранить факт.",
           )}
         />
@@ -199,8 +192,8 @@ export function EffectControlSection({ detail, people, userId, onChanged }: {
           editing={editing}
           key={group.id}
           onEdit={setEditing}
-          onSaveShares={(members) => run(() => saveCollegiumEffectGroup({ groupId: group.id, revision: group.revision, members }), "Не удалось сохранить доли.")}
-          onSaveFact={(body) => run(() => recordCollegiumEffectGroupFact(group.id, { revision: group.revision, ...body }), "Не удалось сохранить факт группы.")}
+          onSaveShares={(members) => run(() => api.saveCollegiumEffectGroup({ groupId: group.id, revision: group.revision, members }), "Не удалось сохранить доли.")}
+          onSaveFact={(body) => run(() => api.recordCollegiumEffectGroupFact(group.id, { revision: group.revision, ...body }), "Не удалось сохранить факт группы.")}
         />
       ))}
       {canGroup && detail.effectDuplicates.length > 0 ? (
@@ -213,7 +206,7 @@ export function EffectControlSection({ detail, people, userId, onChanged }: {
                 disabled={isBusy}
                 key={`${duplicate.effectId}:${duplicate.otherEffectId}`}
                 type="button"
-                onClick={() => void run(() => saveCollegiumEffectGroup({
+                onClick={() => void run(() => api.saveCollegiumEffectGroup({
                   members: [
                     { initiativeId: initiative.id, effectId: duplicate.effectId, sharePercent: "50" },
                     { initiativeId: duplicate.initiativeId, effectId: duplicate.otherEffectId, sharePercent: "50" },
@@ -322,7 +315,7 @@ function GroupBlock({ group, isBusy, editing, onEdit, onSaveShares, onSaveFact }
 }
 
 /**
- * Временные роли инициативы: член Коллегии назначает их любому сотруднику.
+ * Временные роли инициативы: член органа контура (`terms.member`) назначает их любому сотруднику.
  * Какие роли можно менять сейчас, решает сервер (`assignableRoles`).
  */
 export function RoleAssignmentPanel({ detail, people, onChanged }: {
@@ -330,6 +323,7 @@ export function RoleAssignmentPanel({ detail, people, onChanged }: {
   people: CollegiumPerson[];
   onChanged: () => void;
 }) {
+  const { api } = useInitiativeContour();
   const { initiative, assignableRoles } = detail;
   const [isEditing, setIsEditing] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
@@ -340,7 +334,7 @@ export function RoleAssignmentPanel({ detail, people, onChanged }: {
     setIsBusy(true);
     setMessage("");
     try {
-      await assignCollegiumRoles(initiative.id, { revision: initiative.revision, ...body });
+      await api.assignCollegiumRoles(initiative.id, { revision: initiative.revision, ...body });
       setIsEditing(false);
       onChanged();
     } catch (error) {

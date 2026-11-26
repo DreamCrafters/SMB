@@ -112,7 +112,7 @@ test("the menu order of an instance is its own complete sequence; absent section
 
 test("message types and the NMOU board meeting reminder follow the instance", () => {
   assert.deepEqual(readInstanceNotificationTypes(foundation).map(({ id }) => id), ["board_assignments", "general_director_assignments", "collegium_assignments"]);
-  assert.equal(readInstanceNotificationTypes(undefined).length, 12);
+  assert.equal(readInstanceNotificationTypes(undefined).length, 13);
   assert.deepEqual(readInstanceNotificationTypes(["business.dispatcher_form"]).map(({ id }) => id), ["incidents", "visitors", "equipment_reports", "production_reports"]);
   const reminder = { position: "general_director", today: "2026-11-05" } as const;
   assert.match(buildGeneralDirectorBoardMeetingReminder(reminder) ?? "", /15 число/u);

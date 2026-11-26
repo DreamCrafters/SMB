@@ -76,7 +76,8 @@ export const assignmentRegistries = {
     numberPrefix: "ГД",
     hasProtocol: false,
     canLinkBoardAssignment: true,
-    canLinkInitiative: false,
+    // Задача 153: поручения из инициатив Управленцев ставятся сюда (контур `managers`).
+    canLinkInitiative: true,
     // Задача 142: руководитель закрывает поручение и без отправки исполнителем на проверку.
     canCloseWithoutReview: true,
   },
@@ -97,7 +98,7 @@ export const assignmentRegistries = {
     numberPrefix: "К",
     hasProtocol: true,
     canLinkBoardAssignment: false,
-    // Задача 135: поручения из инициатив Коллегии ставятся только сюда.
+    // Задача 135: поручения из инициатив Коллегии ставятся только сюда (контур `collegium`).
     canLinkInitiative: true,
     canCloseWithoutReview: false,
   },

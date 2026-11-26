@@ -84,7 +84,13 @@ test.after(async () => {
   await sharedVite?.close();
 });
 
-async function renderWorkspace(permissions, onRequest, attentionItems = []) {
+const attentionPaths = {
+  collegium: "/api/collegium-initiatives/attention",
+  managers: "/api/manager-initiatives/attention",
+};
+
+async function renderWorkspace(permissions, onRequest, attentionItems = [], options = {}) {
+  const { contourId = "collegium", contourIds, onContourChange, stateful = false } = options;
   const dom = new JSDOM(
     '<!doctype html><html><body><div id="root"></div></body></html>',
     { url: "http://127.0.0.1:5173/" },
@@ -97,16 +103,28 @@ async function renderWorkspace(permissions, onRequest, attentionItems = []) {
   const { CollegiumInitiativesWorkspace } = await loadWorkspaceModule();
   globalThis.fetch = async (input, init = {}) => {
     const url = new URL(String(input), "http://127.0.0.1:5173/");
-    if (url.pathname === "/api/collegium-initiatives/attention") return jsonResponse({ items: attentionItems });
+    if (Object.values(attentionPaths).includes(url.pathname)) return jsonResponse({ items: attentionItems });
     return jsonResponse(...await onRequest(url, init, permissions));
   };
   const container = dom.window.document.querySelector("#root");
   const root = createRoot(container);
-  await React.act(async () => {
-    root.render(React.createElement(CollegiumInitiativesWorkspace, {
-      profile: { userId: "author", displayName: "Автор", activeAccess: { navigationItems: [], capabilities: [] } },
+  const profile = { userId: "author", displayName: "Автор", activeAccess: { navigationItems: [], capabilities: [] } };
+  // The app swaps the tab (and so the contour) on a switch; a host with state plays that part.
+  function Host() {
+    const [current, setCurrent] = React.useState(contourId);
+    return React.createElement(CollegiumInitiativesWorkspace, {
+      contourId: stateful ? current : contourId,
+      contourIds,
+      onContourChange: (next) => {
+        onContourChange?.(next);
+        if (stateful) setCurrent(next);
+      },
+      profile,
       onShowToast: () => {},
-    }));
+    });
+  }
+  await React.act(async () => {
+    root.render(React.createElement(Host));
   });
   return {
     dom, React, container,
@@ -827,6 +845,204 @@ test("a role holder without the tab sees only own initiatives and a member assig
     assert.deepEqual(posts, [{ revision: 1, ownerId: "account:outsider", reason: "Нужен мастер участка" }]);
   } finally {
     await member.cleanup();
+  }
+});
+
+const managerPeople = [
+  { id: "account:owner", displayName: "Петров П.П.", position: "Руководитель", hasInitiativesTab: true },
+  { id: "account:outsider", displayName: "Сидоров С.С.", position: "Мастер", hasInitiativesTab: false },
+];
+
+function buildDetail(stored, overrides = {}) {
+  return {
+    initiative: stored,
+    revisions: [],
+    comments: [],
+    attachments: [],
+    canAttach: false,
+    canEdit: false,
+    canComment: true,
+    canResolveComments: false,
+    actions: [],
+    missingAdmissionFields: [],
+    linkedAssignments: [],
+    summaryStatus: "not_started",
+    canCreateAssignments: false,
+    canRecordResult: false,
+    ...detailExtras,
+    ...overrides,
+  };
+}
+
+test("the managers contour talks only to its own API and names its own body", async () => {
+  const stored = buildInitiative({ title: "Идея управленцев" });
+  const paths = [];
+  const view = await renderWorkspace(
+    { canView: true, canParticipate: true, canManage: false, canApprove: false },
+    async (url, _init, permissions) => {
+      paths.push(url.pathname);
+      if (url.pathname === "/api/manager-initiatives") {
+        return [{ initiatives: [stored], people: managerPeople, reference, permissions, meetings: [], overdueIds: [] }];
+      }
+      if (url.pathname === "/api/manager-initiatives/initiative-1") {
+        return [buildDetail(stored, {
+          canEdit: true,
+          actions: ["submit_for_review"],
+          missingAdmissionFields: ["Ключевые риски"],
+        })];
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    },
+    [],
+    { contourId: "managers" },
+  );
+  const { container, React } = view;
+  try {
+    await waitFor(React, () => container.querySelector(".collegium-initiatives-table") !== null);
+    assert.equal(container.querySelector(".collegium-initiatives-header h2").textContent, "Инициативы Управленцев");
+    assert.equal(container.querySelector(".collegium-initiatives-header .eyebrow").textContent, "Управленцы");
+    assert.equal(container.querySelector(".collegium-contour-tabs"), null, "no contour switch for a single contour");
+    await React.act(async () => findButtonByText(container, "Ещё фильтры").click());
+    assert.match(container.textContent, /Заседание Управленцев/u);
+    const statusSelect = Array.from(container.querySelectorAll("label")).find(
+      (label) => label.querySelector(":scope > span")?.textContent === "Статус",
+    ).querySelector("select");
+    assert.ok(Array.from(statusSelect.options, (option) => option.textContent).includes("В повестке Управленцев"));
+    assert.doesNotMatch(container.textContent, /Коллеги/u);
+
+    await React.act(async () => findButtonByText(container, "И-2026-0001").click());
+    await waitFor(React, () => container.textContent.includes("Для вынесения на заседание Управленцев не хватает:"));
+    assert.doesNotMatch(container.textContent, /Коллеги/u);
+    await React.act(async () => findButtonByText(container, "Изменить").click());
+    await waitFor(React, () => container.querySelector(".collegium-form") !== null);
+    assert.match(container.textContent, /для вынесения идеи на заседание Управленцев/u);
+    assert.match(container.textContent, /Что требуется от Управленцев/u);
+    assert.doesNotMatch(container.textContent, /Коллеги/u);
+    assert.ok(paths.length > 0);
+    assert.ok(
+      paths.every((path) => path.startsWith("/api/manager-initiative")),
+      `unexpected requests: ${paths.join(", ")}`,
+    );
+  } finally {
+    await view.cleanup();
+  }
+});
+
+test("the contour switch is shown only with both contours and moves the section to the other API", async () => {
+  const paths = [];
+  const changes = [];
+  const handler = async (url, _init, permissions) => {
+    paths.push(url.pathname);
+    if (url.pathname === "/api/collegium-initiatives" || url.pathname === "/api/manager-initiatives") {
+      return [{ initiatives: [], people: managerPeople, reference, permissions, meetings: [], overdueIds: [] }];
+    }
+    throw new Error(`Unexpected request: ${url.pathname}`);
+  };
+  const permissions = { canView: true, canParticipate: false, canManage: false, canApprove: false };
+  const single = await renderWorkspace(permissions, handler, [], { contourIds: ["collegium"] });
+  try {
+    await waitFor(single.React, () => single.container.textContent.includes("Инициатив пока нет."));
+    assert.equal(single.container.querySelector(".collegium-contour-tabs"), null);
+  } finally {
+    await single.cleanup();
+  }
+  paths.length = 0;
+
+  const view = await renderWorkspace(permissions, handler, [], {
+    contourIds: ["collegium", "managers"],
+    onContourChange: (contourId) => changes.push(contourId),
+    stateful: true,
+  });
+  const { container, React } = view;
+  try {
+    await waitFor(React, () => container.textContent.includes("Инициатив пока нет."));
+    const switcher = container.querySelector(".collegium-contour-tabs");
+    assert.equal(switcher.getAttribute("role"), "tablist");
+    const tabs = Array.from(switcher.querySelectorAll('[role="tab"]'));
+    assert.deepEqual(tabs.map((tab) => tab.textContent), ["Инициативы Коллегии", "Инициативы Управленцев"]);
+    assert.deepEqual(tabs.map((tab) => tab.getAttribute("aria-selected")), ["true", "false"]);
+    assert.equal(container.querySelector(".collegium-initiatives-header h2").textContent, "Инициативы Коллегии");
+    assert.deepEqual(paths.filter((path) => path !== "/api/collegium-initiatives/attention"), ["/api/collegium-initiatives"]);
+
+    await React.act(async () => findButtonByText(container, "Инициативы Управленцев").click());
+    await waitFor(React, () => container.querySelector(".collegium-initiatives-header h2")?.textContent === "Инициативы Управленцев");
+    await waitFor(React, () => paths.includes("/api/manager-initiatives"));
+    assert.deepEqual(changes, ["managers"]);
+    const selected = Array.from(container.querySelectorAll('.collegium-contour-tabs [role="tab"]'))
+      .filter((tab) => tab.getAttribute("aria-selected") === "true");
+    assert.deepEqual(selected.map((tab) => tab.textContent), ["Инициативы Управленцев"]);
+    // A click on the selected contour changes nothing.
+    await React.act(async () => findButtonByText(container, "Инициативы Управленцев").click());
+    assert.deepEqual(changes, ["managers"]);
+  } finally {
+    await view.cleanup();
+  }
+});
+
+test("an assignment from a managers initiative goes to the director registry without protocol fields", async () => {
+  let stored = {
+    ...buildInitiative({
+      title: "Пилот управленцев",
+      executorId: "account:owner",
+      plannedResult: "2026-12-01",
+    }),
+    status: "approved_pilot",
+    revision: 6,
+    workflow: {
+      lastDecision: {
+        meetingId: "m-1", meetingNumber: "УЗ-2026-01", meetingDate: "2026-10-12",
+        protocolNumber: "УЗ-2026-01", itemOrder: 2, decision: "pilot",
+      },
+    },
+  };
+  const created = [];
+  const paths = [];
+  const view = await renderWorkspace(
+    { canView: true, canParticipate: true, canManage: true, canApprove: false },
+    async (url, init, permissions) => {
+      paths.push(`${init.method ?? "GET"} ${url.pathname}`);
+      if (url.pathname === "/api/director-assignments" && init.method === "POST") {
+        created.push(JSON.parse(String(init.body)));
+        stored = { ...stored, status: "in_progress", revision: 7 };
+        return [{ assignment: { id: "a-1", number: "ГД-15" } }, 201];
+      }
+      if (url.pathname === "/api/manager-initiatives") {
+        return [{ initiatives: [stored], people: managerPeople, reference, permissions, meetings: [], overdueIds: [] }];
+      }
+      if (url.pathname === "/api/manager-initiatives/initiative-1") {
+        return [buildDetail(stored, { canCreateAssignments: true })];
+      }
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    },
+    [],
+    { contourId: "managers" },
+  );
+  const { dom, React, container } = view;
+  try {
+    await waitFor(React, () => container.querySelector(".collegium-initiatives-table") !== null);
+    await React.act(async () => findButtonByText(container, "И-2026-0001").click());
+    await waitFor(React, () => container.textContent.includes("Исполнение"));
+    assert.match(container.textContent, /Решение Управленцев: .*протокол № УЗ-2026-01/u);
+    await React.act(async () => findButtonByText(container, "Создать поручение").click());
+    const form = container.querySelector(".collegium-implementation .collegium-action-form");
+    assert.match(form.textContent, /Поручение генерального директора по инициативе/u);
+    assert.match(form.textContent, /Поручение будет создано в реестре «Поручения генерального директора»\./u);
+    assert.doesNotMatch(form.textContent, /Протокол №/u);
+    assert.doesNotMatch(container.textContent, /Коллеги/u);
+    await React.act(async () => {
+      form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await waitFor(React, () => created.length === 1);
+    const { assignment, comment } = created[0];
+    assert.equal(comment, "Создано из инициативы И-2026-0001");
+    assert.equal(assignment.sourceInitiativeId, "initiative-1");
+    assert.equal(assignment.responsibleId, "account:owner");
+    for (const field of ["meetingDate", "protocolNumber", "decisionNumber"]) {
+      assert.equal(field in assignment, false, `${field} belongs to the collegium registry only`);
+    }
+    assert.ok(paths.every((path) => !path.includes("collegium")), paths.join(", "));
+  } finally {
+    await view.cleanup();
   }
 });
 

@@ -1,5 +1,5 @@
 import { readAssignmentInboxAccess } from "../contracts/directorAssignments.js";
-import { readCollegiumInitiativeAccess } from "../contracts/collegiumInitiatives.js";
+import { readInitiativePositionAccess } from "../contracts/collegiumInitiatives.js";
 import {
   readBoardAssignmentAccess,
   readOverviewVisitorsAccess,
@@ -37,7 +37,7 @@ export function createInstanceAccountsView(
       boardAssignmentAccess: readBoardAssignmentAccess(capabilities, navigationItems),
       railwayWagonAccess: readRailwayWagonAccess(capabilities, navigationItems),
       assignmentInboxAccess: readAssignmentInboxAccess(capabilities, navigationItems),
-      collegiumInitiativeAccess: readCollegiumInitiativeAccess(capabilities, navigationItems),
+      ...readInitiativePositionAccess(capabilities, navigationItems),
       showOverviewVisitors: readOverviewVisitorsAccess(capabilities),
     };
   };

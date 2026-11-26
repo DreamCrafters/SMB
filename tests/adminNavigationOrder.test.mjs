@@ -33,6 +33,7 @@ const initialNavigationOrder = [
   "business.board_assignments",
   "business.collegium_assignments",
   "business.collegium_initiatives",
+  "business.manager_initiatives",
   "business.warehouse_1c",
   "business.railway_wagons",
   "business.settings",

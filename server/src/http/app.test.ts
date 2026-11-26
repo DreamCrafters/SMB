@@ -111,6 +111,12 @@ import type { CollegiumInitiativesService } from "../domain/collegiumInitiatives
 import type { CollegiumMeetingsService } from "../domain/collegiumMeetingsService.js";
 import type { CollegiumSettingsService } from "../domain/collegiumSettingsService.js";
 import { CollegiumInitiativeError } from "../domain/collegiumInitiative.js";
+import { createCollegiumInitiativesService } from "../domain/collegiumInitiativesService.js";
+import { createCollegiumMeetingsService } from "../domain/collegiumMeetingsService.js";
+import { createCollegiumSettingsService } from "../domain/collegiumSettingsService.js";
+import { createCollegiumMemoryRepository } from "../domain/testing/collegiumMemoryRepository.js";
+import { initiativeContours, resolveInitiativeCapabilities, type InitiativeContourId } from "../contracts/collegiumInitiatives.js";
+import type { InitiativeModules } from "./app.js";
 import { buildCollegiumDashboard } from "../domain/collegiumDashboard.js";
 import type { DirectorAssignmentsRepository } from "../repositories/directorAssignmentsRepository.js";
 
@@ -6751,7 +6757,7 @@ const accounts: AccountsRepository = {
         accountType: "dispatcher",
         navigationItems: ["business.dispatcher", "business.dispatcher_form"],
         capabilities: ["business.submit_dispatcher_forms", "business.view_dispatcher_feed"],
-        boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: true,
+        boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true,
         isProtected: true,
         usageCount: 1,
         createdAt: "2026-07-10T00:00:00.000Z",
@@ -6762,7 +6768,7 @@ const accounts: AccountsRepository = {
         accountType: "business_owner",
         navigationItems: ["business.overview", "business.dispatcher"],
         capabilities: ["business.view_all_statistics", "business.view_dispatcher_feed"],
-        boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: true,
+        boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true,
         isProtected: true,
         usageCount: 0,
         createdAt: "2026-07-10T00:00:00.000Z",
@@ -6770,10 +6776,10 @@ const accounts: AccountsRepository = {
     ];
   },
   async createPosition(input) {
-    return { id: "created-position", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 0, createdAt: "2026-07-10T00:00:00.000Z" };
+    return { id: "created-position", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 0, createdAt: "2026-07-10T00:00:00.000Z" };
   },
   async updatePosition(input) {
-    return { id: input.id, displayName: input.displayName, accountType: "dispatcher", navigationItems: input.navigationItems, capabilities: input.capabilities, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 1, createdAt: "2026-07-10T00:00:00.000Z" };
+    return { id: input.id, displayName: input.displayName, accountType: "dispatcher", navigationItems: input.navigationItems, capabilities: input.capabilities, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 1, createdAt: "2026-07-10T00:00:00.000Z" };
   },
   async deletePosition() {
     return "deleted";
@@ -6923,7 +6929,7 @@ test("account preview navigation grants reads without business mutations", async
     "preview-only",
     profile.activeAccess.navigationItems,
     "none",
-    { collegiumInitiativeAccess: "none", directorAssignmentAccess: "none" },
+    { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "none" },
   );
   const repository: AccountsRepository = {
     ...accounts,
@@ -7221,7 +7227,7 @@ test("admin positions API creates a position with tabs from the unified workspac
     ...accounts,
     async createPosition(input) {
       createdInput = input;
-      return { id: "position-chief", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 0, createdAt: "2026-07-12T00:00:00.000Z" };
+      return { id: "position-chief", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 0, createdAt: "2026-07-12T00:00:00.000Z" };
     },
   };
 
@@ -7248,6 +7254,48 @@ test("admin positions API creates a position with tabs from the unified workspac
     false,
   );
   assert.equal(createdInput?.capabilities.includes("business.view_dispatcher_feed"), true);
+});
+
+test("admin positions API validates and applies the level of each initiative contour separately (задача 153)", async () => {
+  const created: Parameters<AccountsRepository["createPosition"]>[0][] = [];
+  const repository: AccountsRepository = {
+    ...accounts,
+    async createPosition(input) {
+      created.push(input);
+      return { id: "position-initiatives", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 0, createdAt: "2026-11-26T00:00:00.000Z" };
+    },
+  };
+
+  await withApiServer(async (baseUrl) => {
+    const headers = { "Content-Type": "application/json", "X-SMB-Dev-Session": await createDevSession(baseUrl, "admin") };
+    const create = (body: Record<string, unknown>) => fetch(`${baseUrl}/api/admin/positions`, { method: "POST", headers, body: JSON.stringify({ displayName: "Инициативы", ...body }) });
+    const tabs = ["business.collegium_initiatives", "business.manager_initiatives"];
+
+    // Levels are chosen per contour; each cumulative set belongs to its own contour.
+    assert.equal((await create({ navigationItems: tabs, collegiumInitiativeAccess: "view", managerInitiativeAccess: "chair" })).status, 201);
+    assert.deepEqual(created[0].capabilities.filter((capability) => /initiatives$/u.test(capability)), [
+      "business.view_collegium_initiatives",
+      "business.view_manager_initiatives",
+      "business.participate_manager_initiatives",
+      "business.manage_manager_initiatives",
+      "business.approve_manager_initiatives",
+    ]);
+    // A missing level of a selected tab is view; the contour without its tab stays at none.
+    assert.equal((await create({ navigationItems: ["business.manager_initiatives"] })).status, 201);
+    assert.deepEqual(created[1].capabilities.filter((capability) => /initiatives$/u.test(capability)), ["business.view_manager_initiatives"]);
+
+    for (const [body, pattern] of [
+      [{ navigationItems: ["business.collegium_initiatives"], managerInitiativeAccess: "chair" }, /Уровень доступа к инициативам Управленцев не соответствует выбранным вкладкам\./u],
+      [{ navigationItems: ["business.manager_initiatives"], collegiumInitiativeAccess: "view" }, /Уровень доступа к инициативам Коллегии не соответствует выбранным вкладкам\./u],
+      [{ navigationItems: ["business.manager_initiatives"], managerInitiativeAccess: "none" }, /Уровень доступа к инициативам Управленцев не соответствует выбранным вкладкам\./u],
+      [{ navigationItems: ["business.manager_initiatives"], managerInitiativeAccess: "owner" }, /Выберите поддерживаемый уровень доступа к инициативам Управленцев\./u],
+    ] as const) {
+      const response = await create(body);
+      assert.equal(response.status, 400, JSON.stringify(body));
+      assert.match(JSON.stringify(await response.json()), pattern);
+    }
+    assert.equal(created.length, 2);
+  }, dispatcherSubmissions, emptyReferenceDataSource, undefined, undefined, adminDatabase, config, undefined, repository);
 });
 
 test("admin positions API saves the complete order and rejects a stale catalog", async () => {
@@ -7632,7 +7680,7 @@ test("position create and update accept combined railway roles with independent 
     writes.push(input);
     stored = {
       ...input, id: "mixed-position", accountType: "business_owner",
-      boardAssignmentAccess: "create", railwayWagonAccess: ["sales", "carrier"], assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+      boardAssignmentAccess: "create", railwayWagonAccess: ["sales", "carrier"], assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
       showOverviewVisitors: false, isProtected: false, usageCount: 0,
       createdAt: "2026-09-11T00:00:00.000Z",
     };
@@ -7851,7 +7899,7 @@ test("admin positions API stores the selected board assignment access variant", 
         id: "position-board-reviewer",
         accountType: "business_owner",
         ...input,
-        boardAssignmentAccess: "review", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: true,
+        boardAssignmentAccess: "review", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true,
         isProtected: false,
         usageCount: 0,
         createdAt: "2026-07-27T00:00:00.000Z",
@@ -7871,7 +7919,7 @@ test("admin positions API stores the selected board assignment access variant", 
       body: JSON.stringify({
         displayName: "Проверяющий поручений",
         navigationItems: ["business.board_assignments"],
-        boardAssignmentAccess: "review", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: true,
+        boardAssignmentAccess: "review", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true,
       }),
     });
     const invalidResponse = await fetch(`${baseUrl}/api/admin/positions`, {
@@ -7880,7 +7928,7 @@ test("admin positions API stores the selected board assignment access variant", 
       body: JSON.stringify({
         displayName: "Несогласованная должность",
         navigationItems: ["business.overview"],
-        boardAssignmentAccess: "execute", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: true,
+        boardAssignmentAccess: "execute", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true,
       }),
     });
 
@@ -7901,7 +7949,7 @@ test("admin positions API allows an empty tab set and rejects the removed base c
     ...accounts,
     async createPosition(input) {
       created.push(input);
-      return { id: "position-worker", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 0, createdAt: "2026-07-12T00:00:00.000Z" };
+      return { id: "position-worker", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 0, createdAt: "2026-07-12T00:00:00.000Z" };
     },
   };
 
@@ -7936,7 +7984,7 @@ test("primary admin cannot assign root admin panels directly to a custom positio
     ...accounts,
     async createPosition(input) {
       created.push(input);
-      return { id: "position-shared", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 0, createdAt: "2026-07-12T00:00:00.000Z" };
+      return { id: "position-shared", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 0, createdAt: "2026-07-12T00:00:00.000Z" };
     },
   };
 
@@ -8006,7 +8054,7 @@ test("renamed production root cannot assign root panels to a custom position", a
         id: "position-production-hybrid",
         accountType: "business_owner",
         ...input,
-        boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: true,
+        boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true,
         isProtected: false,
         usageCount: 0,
         createdAt: "2026-07-12T00:00:00.000Z",
@@ -8074,7 +8122,7 @@ test("delegated account manager changes working tabs but cannot add root admin p
       "business.view_notifications" as const,
       "business.view_dispatcher_feed" as const,
     ],
-    boardAssignmentAccess: "none" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, showOverviewVisitors: true,
+    boardAssignmentAccess: "none" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, managerInitiativeAccess: "none" as const, showOverviewVisitors: true,
     isProtected: false,
     usageCount: 1,
     createdAt: "2026-07-12T00:00:00.000Z",
@@ -8170,7 +8218,7 @@ test("delegated account manager cannot mutate or unprotect a protected position"
     accountType: "business_owner" as const,
     navigationItems: ["business.overview" as const],
     capabilities: ["business.view_all_statistics" as const],
-    boardAssignmentAccess: "none" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, showOverviewVisitors: true,
+    boardAssignmentAccess: "none" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, managerInitiativeAccess: "none" as const, showOverviewVisitors: true,
     isProtected: false,
     hasAdminRights: true,
     usageCount: 0,
@@ -8281,7 +8329,7 @@ test("delegated account manager cannot assign a position with admin rights", asy
       "platform.manage_users" as const,
       "platform.manage_access" as const,
     ],
-    boardAssignmentAccess: "none" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, showOverviewVisitors: true,
+    boardAssignmentAccess: "none" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, managerInitiativeAccess: "none" as const, showOverviewVisitors: true,
     isProtected: false,
     hasAdminRights: true,
     usageCount: 0,
@@ -8349,7 +8397,7 @@ test("original admin can keep an admin-rights position without working tabs", as
     accountType: "dispatcher" as const,
     navigationItems: ["business.dispatcher_form" as const],
     capabilities: ["business.submit_dispatcher_forms" as const],
-    boardAssignmentAccess: "none" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, showOverviewVisitors: true,
+    boardAssignmentAccess: "none" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, managerInitiativeAccess: "none" as const, showOverviewVisitors: true,
     isProtected: true,
     hasAdminRights: true,
     usageCount: 2,
@@ -8394,7 +8442,7 @@ test("type preview never opens administrative sections or platform rights", asyn
         accountType: "business_owner",
         navigationItems: ["business.overview", "admin.database"],
         capabilities: ["business.view_all_statistics", "platform.manage_analytics_database"],
-        boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: false,
+        boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: false,
         isProtected: false,
         hasAdminRights: true,
         adminNavigationItems: ["admin.database"],
@@ -8426,7 +8474,7 @@ test("original admin grants a chosen set of admin sections to a selected positio
     accountType: "business_owner" as const,
     navigationItems: ["business.overview" as const],
     capabilities: ["business.view_all_statistics" as const],
-    boardAssignmentAccess: "none" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, showOverviewVisitors: true,
+    boardAssignmentAccess: "none" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, managerInitiativeAccess: "none" as const, showOverviewVisitors: true,
     isProtected: false,
     hasAdminRights: false,
     usageCount: 0,
@@ -8507,7 +8555,7 @@ test("admin positions API keeps the administrator outside the unified workspace"
         accountType: "admin",
         navigationItems: ["admin.accounts"],
         capabilities: ["platform.manage_users", "platform.manage_access"],
-        boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: true,
+        boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true,
         isProtected: true,
         usageCount: 1,
         createdAt: "2026-07-12T00:00:00.000Z",
@@ -8557,7 +8605,7 @@ test("admin positions API deletes only an unused position", async () => {
     accountType: "worker" as const,
     navigationItems: [],
     capabilities: [],
-    boardAssignmentAccess: "none" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, showOverviewVisitors: true,
+    boardAssignmentAccess: "none" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, managerInitiativeAccess: "none" as const, showOverviewVisitors: true,
     isProtected: false,
     usageCount: 0,
     createdAt: "2026-07-12T00:00:00.000Z",
@@ -8599,7 +8647,7 @@ test("admin positions API deletes an unused laboratory system position", async (
     accountType: "business_owner" as const,
     navigationItems: ["business.laboratory_results" as const],
     capabilities: ["business.manage_laboratory_results" as const],
-    boardAssignmentAccess: "none" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, showOverviewVisitors: true,
+    boardAssignmentAccess: "none" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, managerInitiativeAccess: "none" as const, showOverviewVisitors: true,
     isProtected: true,
     usageCount: 0,
     createdAt: "2026-07-22T00:00:00.000Z",
@@ -8632,7 +8680,7 @@ test("admin positions API deletes an unused program-created non-admin position",
       "business.view_board_assignments" as const,
       "business.review_board_assignments" as const,
     ],
-    boardAssignmentAccess: "review" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, showOverviewVisitors: true,
+    boardAssignmentAccess: "review" as const, railwayWagonAccess: "none" as const, assignmentInboxAccess: "none" as const, collegiumInitiativeAccess: "none" as const, managerInitiativeAccess: "none" as const, showOverviewVisitors: true,
     isProtected: true,
     usageCount: 0,
     createdAt: "2026-07-10T00:00:00.000Z",
@@ -16734,7 +16782,7 @@ test("position API gives registry tabs sending and «Поручения» source
     ...accounts,
     async createPosition(input) {
       created.push(input);
-      return { id: "position-mode", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 0, createdAt: "2026-09-15T00:00:00Z" };
+      return { id: "position-mode", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 0, createdAt: "2026-09-15T00:00:00Z" };
     },
   };
   await withApiServer(async (baseUrl) => {
@@ -16864,7 +16912,7 @@ test("position API keeps collegium and director sources separate", async () => {
     ...accounts,
     async createPosition(input) {
       created.push(input);
-      return { id: "position-mode", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 0, createdAt: "2026-09-15T00:00:00Z" };
+      return { id: "position-mode", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: true, isProtected: false, usageCount: 0, createdAt: "2026-09-15T00:00:00Z" };
     },
   };
   await withApiServer(async (baseUrl) => {
@@ -16941,7 +16989,7 @@ for (const isRootAdmin of [false, true]) {
 
 test("delegated dev session cannot inherit root from a colliding production user ID", async () => {
   const repository: AccountsRepository = { ...accounts,
-    async listPositions() { return [{ id: "delegated-dev", displayName: "Управление аккаунтами", accountType: "business_owner", navigationItems: ["admin.accounts"], capabilities: ["platform.manage_users", "platform.manage_access"], boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: false, isProtected: false, hasAdminRights: true, usageCount: 0, createdAt: "2026-09-23T00:00:00Z" }]; },
+    async listPositions() { return [{ id: "delegated-dev", displayName: "Управление аккаунтами", accountType: "business_owner", navigationItems: ["admin.accounts"], capabilities: ["platform.manage_users", "platform.manage_access"], boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: false, isProtected: false, hasAdminRights: true, usageCount: 0, createdAt: "2026-09-23T00:00:00Z" }]; },
     async listAccounts() { return [{ ...adminAccount, userId: "dev-user-owner", isRootAdmin: true }]; },
   };
   await withApiServer(async baseUrl => {
@@ -17032,7 +17080,7 @@ test("concrete account preview uses live target identity, permissions and admini
 
 test("a delegated dev preview cannot inherit impersonation from a colliding production root ID", async () => {
   const repository: AccountsRepository = { ...accounts,
-    async listPositions() { return [{ id: "delegated-preview", displayName: "Предпросмотр", accountType: "business_owner", navigationItems: ["admin.account_preview"], capabilities: [], boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: false, isProtected: false, hasAdminRights: false, usageCount: 0, createdAt: "2026-09-24T00:00:00Z" }]; },
+    async listPositions() { return [{ id: "delegated-preview", displayName: "Предпросмотр", accountType: "business_owner", navigationItems: ["admin.account_preview"], capabilities: [], boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: false, isProtected: false, hasAdminRights: false, usageCount: 0, createdAt: "2026-09-24T00:00:00Z" }]; },
     async listAccounts() { return [{ ...adminAccount, userId: "dev-user-owner", isRootAdmin: true }]; },
   };
   await withApiServer(async baseUrl => {
@@ -17058,12 +17106,16 @@ test("access profile shows the initiatives section to a temporary role holder wi
     config: productionConfig,
     dispatcherSubmissions,
     authService: buildAuthService({ profile }),
-    collegiumInitiatives: {
-      async hasAssignedInitiatives() {
-        if (failure !== undefined) throw failure;
-        return true;
+    initiativeModules: {
+      collegium: {
+        initiatives: {
+          async hasAssignedInitiatives() {
+            if (failure !== undefined) throw failure;
+            return true;
+          },
+        } as unknown as CollegiumInitiativesService,
       },
-    } as unknown as CollegiumInitiativesService,
+    },
     audit: {
       async record() {},
       async listReport() { throw new Error("not used"); },
@@ -17180,8 +17232,7 @@ test("collegium initiatives API routes requests and maps module errors", async (
     config: productionConfig,
     dispatcherSubmissions,
     authService: buildAuthService({ profile }),
-    collegiumInitiatives,
-    collegiumSettings: {
+    initiativeModules: { collegium: { initiatives: collegiumInitiatives, settings: {
       async read() {
         calls.push("settings:read");
         throw new CollegiumInitiativeError("Настройки Коллегии доступны секретарю и председателю.", 403);
@@ -17198,7 +17249,7 @@ test("collegium initiatives API routes requests and maps module errors", async (
         calls.push(`reference:update:${kind}:${code}:${JSON.stringify(body)}`);
         return { direction: [], effect_type: [], risk_level: [], site: [], kpi: [] };
       },
-    } as unknown as CollegiumSettingsService,
+    } as unknown as CollegiumSettingsService } },
     audit: {
       async record() {},
       async listReport() { throw new Error("not used"); },
@@ -17374,7 +17425,7 @@ test("collegium meetings API routes every meeting action to the service", async 
     config: productionConfig,
     dispatcherSubmissions,
     authService: buildAuthService({ profile }),
-    collegiumMeetings,
+    initiativeModules: { collegium: { meetings: collegiumMeetings } },
     audit: { async record() {}, async listReport() { throw new Error("not used"); } },
     databaseTransaction: { async run(operation) { return operation(); } },
   });
@@ -17427,7 +17478,7 @@ test("another organization's instance has no NMOU sections in profiles, catalogs
     ...accounts,
     async createPosition(input) {
       created.push(input);
-      return { id: "position-instance", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", showOverviewVisitors: false, isProtected: false, usageCount: 0, createdAt: "2026-11-12T00:00:00Z" };
+      return { id: "position-instance", accountType: "business_owner", ...input, boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: false, isProtected: false, usageCount: 0, createdAt: "2026-11-12T00:00:00Z" };
     },
   };
   await withApiServer(async (baseUrl) => {
@@ -17441,7 +17492,7 @@ test("another organization's instance has no NMOU sections in profiles, catalogs
       assert.equal(profile.activeAccess.capabilities.includes(absent), false, absent);
     }
     // The API of an absent module answers as a missing address, before any right is checked.
-    for (const path of ["/api/business/overview", "/api/dispatcher/submissions", "/api/laboratory/results", "/api/refractory-wagons", "/api/railway-wagons"]) {
+    for (const path of ["/api/business/overview", "/api/dispatcher/submissions", "/api/laboratory/results", "/api/refractory-wagons", "/api/railway-wagons", "/api/manager-initiatives", "/api/manager-initiative-meetings", "/api/manager-initiative-settings", "/api/manager-initiative-effect-groups/x", "/api/collegium-initiatives"]) {
       assert.equal((await fetch(`${baseUrl}${path}`, { headers: owner })).status, 404, path);
     }
 
@@ -17477,7 +17528,181 @@ test("another organization's instance has no NMOU sections in profiles, catalogs
     const { profile } = await (await fetch(`${baseUrl}/api/access/profile`, { headers: owner })).json() as { profile: ServerUserProfile };
     assert.ok(profile.activeAccess.navigationItems.includes("business.overview"));
     const admin = { "X-SMB-Dev-Session": await createDevSession(baseUrl, "admin") };
-    assert.equal((await (await fetch(`${baseUrl}/api/navigation-order`, { headers: admin })).json() as { navigationOrder: string[] }).navigationOrder.length, 24);
+    assert.equal((await (await fetch(`${baseUrl}/api/navigation-order`, { headers: admin })).json() as { navigationOrder: string[] }).navigationOrder.length, 25);
     assert.equal((await (await fetch(`${baseUrl}/api/admin/database`, { headers: admin })).json() as { tables: unknown[] }).tables.length, 1);
   }, dispatcherSubmissions, emptyReferenceDataSource, undefined, undefined, adminDatabase, config, undefined, repository);
+});
+
+type InitiativeContourHarness = {
+  modules: InitiativeModules;
+  settingsCalls: string[];
+};
+
+/** Real initiative, meeting and settings services of both contours over memory storage; the settings repository records its reads. */
+function buildInitiativeModules(contours: readonly InitiativeContourId[] = ["collegium", "managers"]): InitiativeContourHarness {
+  const settingsCalls: string[] = [];
+  const modules: InitiativeModules = {};
+  for (const contourId of contours) {
+    const memory = createCollegiumMemoryRepository({
+      contourId,
+      reference: { direction: [], effect_type: [], risk_level: [], site: [], kpi: [] },
+      people: [{ id: "account:prod-user-business_owner", displayName: "Production business_owner", position: "Участник", hasInitiativesTab: true }],
+    });
+    const shared = {
+      repository: memory.repository,
+      transaction: { async run<T>(operation: () => Promise<T>) { return operation(); } },
+      audit: { async record() {}, async listReport() { throw new Error("not used"); } },
+      now: () => new Date("2026-10-05T09:00:00.000Z"),
+    };
+    modules[contourId] = {
+      initiatives: createCollegiumInitiativesService(shared),
+      meetings: createCollegiumMeetingsService(shared),
+      settings: createCollegiumSettingsService({
+        repository: {
+          contourId,
+          async listReference() { return { direction: [], effect_type: [], risk_level: [], site: [], kpi: [] }; },
+          async readSettings() {
+            settingsCalls.push(`${contourId}:read`);
+            return { oneTimeCostThreshold: "", capexThreshold: "", paybackNormMonths: "", discountRatePercent: "", criticalImportance: [], revision: 1, updatedByDisplayName: "", updatedAt: "" };
+          },
+        } as never,
+        transaction: shared.transaction,
+        audit: shared.audit,
+      }),
+    };
+  }
+  return { modules, settingsCalls };
+}
+
+function buildInitiativeProfile(contourId: InitiativeContourId, level: "view" | "participant" | "secretary" | "chair"): ServerUserProfile {
+  const profile = buildProductionProfile("business_owner");
+  profile.activeAccess.capabilities = resolveInitiativeCapabilities(contourId, level);
+  profile.activeAccess.navigationItems = [initiativeContours[contourId].navigationItem];
+  return profile;
+}
+
+async function withInitiativeApi(
+  profile: ServerUserProfile,
+  initiativeModules: InitiativeModules | undefined,
+  run: (call: (path: string, init?: RequestInit) => Promise<Response>) => Promise<void>,
+  instanceNavigation?: ServerConfig["instance"],
+) {
+  const server = createApiServer({
+    config: { ...productionConfig, ...(instanceNavigation === undefined ? {} : { instance: instanceNavigation }) },
+    dispatcherSubmissions,
+    authService: buildAuthService({ profile }),
+    ...(initiativeModules === undefined ? {} : { initiativeModules }),
+    audit: { async record() {}, async listReport() { throw new Error("not used"); } },
+    databaseTransaction: { async run(operation) { return operation(); } },
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const headers = { "Content-Type": "application/json", Cookie: `${productionConfig.session.cookieName}=prod-session` };
+  try {
+    await run((path, init) => fetch(`${baseUrl}${path}`, { ...init, headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) } }));
+  } finally {
+    server.close();
+    await once(server, "close");
+  }
+}
+
+test("manager initiatives routes serve the managers module; a collegium-only account gets 403 and the other way round (задача 153)", async () => {
+  const { modules, settingsCalls } = buildInitiativeModules();
+  const messageOf = async (response: Response) => ((await response.json()) as { error: { message: string } }).error.message;
+
+  await withInitiativeApi(buildInitiativeProfile("managers", "chair"), modules, async (call) => {
+    const created = await call("/api/manager-initiatives", { method: "POST", body: JSON.stringify({ card: { title: "Идея Управленцев" } }) });
+    assert.equal(created.status, 201);
+    const { initiative } = await created.json() as { initiative: { id: string; number: string } };
+    assert.match(initiative.number, /^ИУ-2026-0001$/u);
+    const list = await (await call("/api/manager-initiatives")).json() as { initiatives: Array<{ id: string }>; permissions: { canApprove: boolean } };
+    assert.deepEqual(list.initiatives.map(({ id }) => id), [initiative.id]);
+    assert.equal(list.permissions.canApprove, true);
+    assert.equal((await call(`/api/manager-initiatives/${initiative.id}`)).status, 200);
+    const meeting = await call("/api/manager-initiative-meetings", {
+      method: "POST",
+      body: JSON.stringify({ meetingDate: "2026-10-12", meetingTime: "10:00", format: "mixed", location: "", participantIds: [], absentIds: [], quorumNote: "" }),
+    });
+    assert.equal(meeting.status, 201);
+    assert.equal(((await meeting.json()) as { meeting: { number: string } }).meeting.number, "УЗ-2026-01");
+    assert.equal((await call("/api/manager-initiative-settings")).status, 200);
+    assert.deepEqual(settingsCalls, ["managers:read"]);
+    // Exports name the managers; the contour's data never answers on the collegium paths.
+    const xlsx = await call("/api/manager-initiatives/export.xlsx");
+    assert.equal(xlsx.status, 200);
+    assert.match(decodeURIComponent(xlsx.headers.get("content-disposition") ?? ""), /Реестр инициатив Управленцев\.xlsx/u);
+    assert.match(decodeURIComponent((await call("/api/manager-initiatives/dashboard.pdf")).headers.get("content-disposition") ?? ""), /Сводка инициатив Управленцев\.pdf/u);
+    assert.equal((await call("/api/manager-initiative-effect-groups/g/unknown")).status, 404);
+    // The capabilities of the managers contour open nothing in the collegium contour.
+    for (const path of ["/api/collegium-initiatives", "/api/collegium-meetings", "/api/collegium-settings"]) {
+      const response = await call(path);
+      assert.equal(response.status, 403, path);
+    }
+    assert.match(await messageOf(await call("/api/collegium-initiatives")), /Инициативы Коллегии недоступны\./u);
+  });
+
+  await withInitiativeApi(buildInitiativeProfile("collegium", "chair"), modules, async (call) => {
+    assert.equal((await call("/api/collegium-initiatives")).status, 200);
+    for (const path of ["/api/manager-initiatives", "/api/manager-initiative-meetings", "/api/manager-initiative-settings"]) {
+      const response = await call(path);
+      assert.equal(response.status, 403, path);
+      // The initiatives and meetings services name the section; the settings service names the settings.
+      assert.match(await messageOf(response), /Управленцев (недоступны|доступны секретарю)/u, path);
+    }
+    assert.equal((await call("/api/manager-initiatives", { method: "POST", body: JSON.stringify({ card: { title: "x" } }) })).status, 403);
+    // The list of the managers contour never shows what the collegium contour holds.
+    const list = await (await call("/api/collegium-initiatives")).json() as { initiatives: unknown[] };
+    assert.equal(list.initiatives.length, 0);
+  });
+});
+
+test("a contour without a module answers as an unavailable module", async () => {
+  const { modules } = buildInitiativeModules(["collegium"]);
+  await withInitiativeApi(buildInitiativeProfile("managers", "chair"), modules, async (call) => {
+    for (const path of ["/api/manager-initiatives", "/api/manager-initiative-meetings", "/api/manager-initiative-settings", "/api/manager-initiative-effect-groups"]) {
+      assert.equal((await call(path)).status, 503, path);
+    }
+  });
+  await withInitiativeApi(buildInitiativeProfile("managers", "chair"), undefined, async (call) => {
+    assert.equal((await call("/api/manager-initiatives")).status, 503);
+  });
+});
+
+test("an instance without the managers section has no managers API; a collegium-only instance keeps its own (задача 153)", async () => {
+  const { modules } = buildInitiativeModules();
+  const collegiumOnly = { navigation: ["business.collegium_initiatives" as const] };
+  await withInitiativeApi(buildInitiativeProfile("collegium", "chair"), modules, async (call) => {
+    assert.equal((await call("/api/collegium-initiatives")).status, 200);
+    for (const path of ["/api/manager-initiatives", "/api/manager-initiative-meetings", "/api/manager-initiative-settings", "/api/manager-initiative-effect-groups"]) {
+      assert.equal((await call(path)).status, 404, path);
+    }
+  }, collegiumOnly);
+  await withInitiativeApi(buildInitiativeProfile("managers", "chair"), modules, async (call) => {
+    assert.equal((await call("/api/manager-initiatives")).status, 200);
+    assert.equal((await call("/api/collegium-initiatives")).status, 404);
+  }, { navigation: ["business.manager_initiatives" as const] });
+});
+
+test("access profile adds the section of the contour where the account holds a temporary role, per contour (задача 153)", async () => {
+  const base = buildProductionProfile("business_owner");
+  const profile: ServerUserProfile = { ...base, activeAccess: { ...base.activeAccess, navigationItems: ["business.overview"] } };
+  const holdsRole = (contourId: InitiativeContourId, fails = false) => ({
+    initiatives: { async hasAssignedInitiatives() { if (fails) throw new Error("db down"); return contourId === "managers"; } } as unknown as CollegiumInitiativesService,
+  });
+  const readItems = async (modules: InitiativeModules) => {
+    let items: string[] = [];
+    await withInitiativeApi(profile, modules, async (call) => {
+      items = ((await (await call("/api/access/profile")).json()) as { profile: ServerUserProfile }).profile.activeAccess.navigationItems;
+    });
+    return items;
+  };
+  // A role in the managers contour adds only the managers section.
+  const items = await readItems({ collegium: holdsRole("collegium"), managers: holdsRole("managers") });
+  assert.ok(items.includes("business.manager_initiatives"));
+  assert.ok(!items.includes("business.collegium_initiatives"));
+  // A failing contour never breaks the profile or the other contour.
+  const survived = await readItems({ collegium: holdsRole("collegium", true), managers: holdsRole("managers") });
+  assert.ok(survived.includes("business.manager_initiatives"));
+  assert.ok(!(await readItems({ managers: holdsRole("collegium") })).includes("business.manager_initiatives"));
 });

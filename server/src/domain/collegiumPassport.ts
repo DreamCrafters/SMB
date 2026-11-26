@@ -3,7 +3,8 @@ import {
   collegiumConfirmationPeriods,
   collegiumEconomicsOverrideFields,
   collegiumPassportAmountFields,
-  collegiumPassportFieldLabels,
+  initiativeContourLabels,
+  type InitiativeContourId,
   collegiumPassportScenarioFields,
   collegiumPassportTextFields,
   maxCollegiumMilestones,
@@ -42,7 +43,7 @@ const passportFields = [
   "effects",
 ] as const;
 
-/** После решения Коллегии паспорт дополняют владелец и секретарь. */
+/** После решения органа контура паспорт дополняют владелец и секретарь. */
 const passportAfterDecisionStatuses: readonly CollegiumInitiativeStatus[] = [
   "approved_pilot",
   "approved_implementation",
@@ -283,7 +284,12 @@ export function findCollegiumEffectDuplicates(
 }
 
 /** Полный паспорт (ТЗ 6.3); неизвестные поля и неверные значения — ошибка. */
-export function readCollegiumPassportInput(input: unknown, context: PassportContext = {}): CollegiumPassport {
+export function readCollegiumPassportInput(
+  contourId: InitiativeContourId,
+  input: unknown,
+  context: PassportContext = {},
+): CollegiumPassport {
+  const collegiumPassportFieldLabels = initiativeContourLabels[contourId].passportFields;
   if (!isRecord(input)) throw new CollegiumInitiativeError("Передайте полный паспорт.");
   if (Object.keys(input).some((key) => !(passportFields as readonly string[]).includes(key))) {
     throw new CollegiumInitiativeError("Паспорт содержит неизвестные поля.");

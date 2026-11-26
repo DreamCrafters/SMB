@@ -1,7 +1,8 @@
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import type { DatabasePool } from "../db/pool.js";
 import {
-  collegiumInitiativesNavigationItem,
+  readInitiativeContour,
+  type InitiativeContourId,
   type CollegiumAttachment,
   type CollegiumAttachmentFileType,
   collegiumReferenceKinds,
@@ -14,6 +15,7 @@ import {
   type CollegiumReferenceKind,
 } from "../contracts/collegiumInitiatives.js";
 import { CollegiumInitiativeError, normalizeCollegiumCard } from "../domain/collegiumInitiative.js";
+import { readInitiativeTables } from "./initiativeTables.js";
 import {
   collegiumReminderLeaseSeconds,
   collegiumReminderMaxAttempts,
@@ -108,10 +110,15 @@ type ReferenceRow = RowDataPacket & {
   unit: string;
 };
 
-/** Все значения справочника, архивные — с флагом. */
-export async function readCollegiumReference(pool: DatabasePool, lock = false): Promise<CollegiumReference> {
+/** Все значения справочника контура, архивные — с флагом. */
+export async function readCollegiumReference(
+  pool: DatabasePool,
+  contourId: InitiativeContourId,
+  lock = false,
+): Promise<CollegiumReference> {
+  const t = readInitiativeTables(contourId);
   const [rows] = await pool.query<ReferenceRow[]>(
-    `select kind, code, label, is_active, is_significant, unit from collegium_initiative_reference
+    `select kind, code, label, is_active, is_significant, unit from ${t.reference}
      order by kind, sort_order, code${lock ? " for update" : ""}`,
   );
   const reference = Object.fromEntries(
@@ -145,8 +152,14 @@ export type CollegiumInitiativeRevisionInput = Omit<
   "createdAt"
 > & { id: string; createdAt: Date };
 
-/** Mutations must run inside the application's audited transaction. */
-export function createCollegiumInitiativesRepository(pool: DatabasePool) {
+/**
+ * Mutations must run inside the application's audited transaction. Контур
+ * (задача 153) задаёт таблицы, вкладку и капабилити; значения по умолчанию нет.
+ */
+export function createCollegiumInitiativesRepository(pool: DatabasePool, contourId: InitiativeContourId) {
+  const t = readInitiativeTables(contourId);
+  const { navigationItem } = readInitiativeContour(contourId);
+
   async function people(userId?: string, lock = false): Promise<CollegiumPerson[]> {
     // Lock only the account row: locking the join would also lock every
     // position row and serialize the module with position edits.
@@ -172,8 +185,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
       userId === undefined ? [] : [userId]);
     const byUser = new Map<string, CollegiumPerson>();
     for (const row of rows) {
-      const hasTab = readJsonList(row.navigation_items)
-        .includes(collegiumInitiativesNavigationItem);
+      const hasTab = readJsonList(row.navigation_items).includes(navigationItem);
       const current = byUser.get(row.user_id);
       if (current === undefined) {
         byUser.set(row.user_id, {
@@ -193,8 +205,10 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
   }
 
   return {
+    contourId,
+
     listReference(): Promise<CollegiumReference> {
-      return readCollegiumReference(pool);
+      return readCollegiumReference(pool, contourId);
     },
 
     listPeople() {
@@ -230,13 +244,13 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
     async claimReminder(delivery: CollegiumReminderDelivery, token: string) {
       const key = reminderKey(delivery);
       await pool.query(
-        `insert ignore into collegium_reminder_deliveries
+        `insert ignore into ${t.reminderDeliveries}
           (kind, subject_id, cycle_key, target_date, offset_days, user_id, channel)
          values (?, ?, ?, ?, ?, ?, ?)`,
         key,
       );
       const [result] = await pool.query<ResultSetHeader>(
-        `update collegium_reminder_deliveries
+        `update ${t.reminderDeliveries}
          set claim_token = ?, attempts = attempts + 1,
            lease_until = timestampadd(second, ?, utc_timestamp(3))
          where kind = ? and subject_id = ? and cycle_key = ? and target_date = ?
@@ -250,7 +264,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
 
     async completeReminder(delivery: CollegiumReminderDelivery, token: string) {
       await pool.query(
-        `update collegium_reminder_deliveries
+        `update ${t.reminderDeliveries}
          set delivered_at = utc_timestamp(3), lease_until = null
          where kind = ? and subject_id = ? and cycle_key = ? and target_date = ?
            and offset_days = ? and user_id = ? and channel = ? and claim_token = ?`,
@@ -265,13 +279,13 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
      */
     async nextNumber(kind: CollegiumNumberKind, year: number) {
       await pool.query(
-        `insert into collegium_number_sequences (kind, year, last_value)
+        `insert into ${t.numberSequences} (kind, year, last_value)
          values (?, ?, 1)
          on duplicate key update last_value = last_value + 1`,
         [kind, year],
       );
       const [rows] = await pool.query<SequenceRow[]>(
-        `select last_value from collegium_number_sequences
+        `select last_value from ${t.numberSequences}
          where kind = ? and year = ?`,
         [kind, year],
       );
@@ -282,7 +296,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
       const [rows] = await pool.query<InitiativeRow[]>(
         `select id, number, status, revision, created_by_user_id, payload,
           workflow, created_at, updated_at
-         from collegium_initiatives
+         from ${t.initiatives}
          order by created_at desc, sequence_id desc`,
       );
       return rows.map(mapInitiative);
@@ -292,7 +306,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
       const [rows] = await pool.query<InitiativeRow[]>(
         `select id, number, status, revision, created_by_user_id, payload,
           workflow, created_at, updated_at
-         from collegium_initiatives where id = ? ${lock ? "for update" : ""}`,
+         from ${t.initiatives} where id = ? ${lock ? "for update" : ""}`,
         [id],
       );
       return rows[0] === undefined ? undefined : mapInitiative(rows[0]);
@@ -300,7 +314,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
 
     async insert(initiative: CollegiumInitiative) {
       await pool.query(
-        `insert into collegium_initiatives
+        `insert into ${t.initiatives}
           (id, number, status, revision, created_by_user_id, payload, workflow,
             created_at, updated_at)
          values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -321,7 +335,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
     /** Optimistic lock: the stored revision must be the one the client edited. */
     async update(initiative: CollegiumInitiative, expectedRevision: number) {
       const [result] = await pool.query<ResultSetHeader>(
-        `update collegium_initiatives
+        `update ${t.initiatives}
          set status = ?, revision = ?, payload = ?, workflow = ?, updated_at = ?
          where id = ? and revision = ?`,
         [
@@ -345,7 +359,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
     async insertRevision(initiativeId: string, revision: CollegiumInitiativeRevisionInput) {
       const { id, createdAt, ...payload } = revision;
       await pool.query(
-        `insert into collegium_initiative_revisions
+        `insert into ${t.revisions}
           (id, initiative_id, revision, payload, created_at)
          values (?, ?, ?, ?, ?)`,
         [id, initiativeId, revision.revision, JSON.stringify(payload), createdAt],
@@ -355,7 +369,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
     /** Registry search through discussion text (ТЗ 17). */
     async findInitiativeIdsByCommentText(text: string): Promise<string[]> {
       const [rows] = await pool.query<(RowDataPacket & { initiative_id: string })[]>(
-        `select distinct initiative_id from collegium_initiative_comments
+        `select distinct initiative_id from ${t.comments}
          where locate(?, text) > 0`,
         [text],
       );
@@ -366,7 +380,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
       const [rows] = await pool.query<CommentRow[]>(
         `select id, kind, text, author_user_id, author_display_name, created_at,
           resolved_at, resolved_by_display_name
-         from collegium_initiative_comments
+         from ${t.comments}
          where initiative_id = ? order by sequence_id`,
         [initiativeId],
       );
@@ -377,7 +391,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
       const [rows] = await pool.query<CommentRow[]>(
         `select id, kind, text, author_user_id, author_display_name, created_at,
           resolved_at, resolved_by_display_name
-         from collegium_initiative_comments
+         from ${t.comments}
          where initiative_id = ? and id = ? ${lock ? "for update" : ""}`,
         [initiativeId, commentId],
       );
@@ -386,7 +400,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
 
     async insertComment(initiativeId: string, comment: CollegiumInitiativeComment) {
       await pool.query(
-        `insert into collegium_initiative_comments
+        `insert into ${t.comments}
           (id, initiative_id, kind, text, author_user_id, author_display_name, created_at)
          values (?, ?, ?, ?, ?, ?, ?)`,
         [
@@ -409,7 +423,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
       resolvedByDisplayName: string,
     ) {
       const [result] = await pool.query<ResultSetHeader>(
-        `update collegium_initiative_comments
+        `update ${t.comments}
          set resolved_at = ?, resolved_by_display_name = ?
          where initiative_id = ? and id = ? and resolved_at is null`,
         [resolvedAt, resolvedByDisplayName, initiativeId, commentId],
@@ -421,7 +435,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
       const [rows] = await pool.query<AttachmentRow[]>(
         `select id, kind, label, file_name, file_type, size_bytes, url,
           created_by_display_name, created_at
-         from collegium_attachments
+         from ${t.attachments}
          where owner_type = ? and owner_id = ? and deleted_at is null
          order by sequence_id`,
         [owner.type, owner.id],
@@ -433,7 +447,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
       const [rows] = await pool.query<AttachmentRow[]>(
         `select id, kind, label, file_name, file_type, size_bytes, url,
           created_by_display_name, created_at
-         from collegium_attachments
+         from ${t.attachments}
          where owner_type = ? and owner_id = ? and id = ? and deleted_at is null
          ${lock ? "for update" : ""}`,
         [owner.type, owner.id, attachmentId],
@@ -443,7 +457,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
 
     async readAttachmentContent(attachmentId: string) {
       const [rows] = await pool.query<(RowDataPacket & { content: Buffer })[]>(
-        "select content from collegium_attachment_contents where attachment_id = ?",
+        `select content from ${t.attachmentContents} where attachment_id = ?`,
         [attachmentId],
       );
       return rows[0]?.content;
@@ -458,7 +472,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
       const [rows] = await pool.query<(RowDataPacket & { items: number; bytes: number | null })[]>(
         `select coalesce(sum(deleted_at is null), 0) as items,
           coalesce(sum(size_bytes), 0) as bytes
-         from collegium_attachments
+         from ${t.attachments}
          where owner_type = ? and owner_id = ?`,
         [owner.type, owner.id],
       );
@@ -471,7 +485,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
       content?: Buffer,
     ) {
       await pool.query(
-        `insert into collegium_attachments
+        `insert into ${t.attachments}
           (id, owner_type, owner_id, kind, label, file_name, file_type, size_bytes, url,
             created_by_user_id, created_by_display_name, created_at)
          values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -492,7 +506,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
       );
       if (content !== undefined) {
         await pool.query(
-          "insert into collegium_attachment_contents (attachment_id, content) values (?, ?)",
+          `insert into ${t.attachmentContents} (attachment_id, content) values (?, ?)`,
           [attachment.id, content],
         );
       }
@@ -506,7 +520,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
       deletedByDisplayName: string,
     ) {
       const [result] = await pool.query<ResultSetHeader>(
-        `update collegium_attachments
+        `update ${t.attachments}
          set deleted_at = ?, deleted_by_display_name = ?
          where owner_type = ? and owner_id = ? and id = ? and deleted_at is null`,
         [deletedAt, deletedByDisplayName, owner.type, owner.id, attachmentId],
@@ -517,7 +531,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
     async listMeetings(): Promise<CollegiumMeeting[]> {
       const [rows] = await pool.query<MeetingRow[]>(
         `select id, number, status, revision, payload, created_at, updated_at
-         from collegium_meetings order by meeting_date desc, sequence_id desc`,
+         from ${t.meetings} order by meeting_date desc, sequence_id desc`,
       );
       return rows.map(mapMeeting);
     },
@@ -525,7 +539,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
     async readMeeting(id: string, lock = false) {
       const [rows] = await pool.query<MeetingRow[]>(
         `select id, number, status, revision, payload, created_at, updated_at
-         from collegium_meetings where id = ? ${lock ? "for update" : ""}`,
+         from ${t.meetings} where id = ? ${lock ? "for update" : ""}`,
         [id],
       );
       return rows[0] === undefined ? undefined : mapMeeting(rows[0]);
@@ -533,7 +547,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
 
     async insertMeeting(meeting: CollegiumMeeting) {
       await pool.query(
-        `insert into collegium_meetings
+        `insert into ${t.meetings}
           (id, number, status, revision, meeting_date, payload, created_at, updated_at)
          values (?, ?, ?, ?, ?, ?, ?, ?)`,
         [
@@ -552,7 +566,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
     /** Optimistic lock: the stored revision must be the one the client edited. */
     async updateMeeting(meeting: CollegiumMeeting, expectedRevision: number) {
       const [result] = await pool.query<ResultSetHeader>(
-        `update collegium_meetings
+        `update ${t.meetings}
          set status = ?, revision = ?, meeting_date = ?, payload = ?, updated_at = ?
          where id = ? and revision = ?`,
         [
@@ -572,7 +586,7 @@ export function createCollegiumInitiativesRepository(pool: DatabasePool) {
 
     async listRevisions(initiativeId: string): Promise<CollegiumInitiativeRevision[]> {
       const [rows] = await pool.query<RevisionRow[]>(
-        `select revision, payload, created_at from collegium_initiative_revisions
+        `select revision, payload, created_at from ${t.revisions}
          where initiative_id = ? order by revision desc`,
         [initiativeId],
       );

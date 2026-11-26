@@ -5,7 +5,7 @@ import { renderBoardAssignmentsPdf } from "../integrations/boardAssignmentsPdf.j
 import { renderDirectorAssignmentsPdf } from "../integrations/directorAssignmentsPdf.js";
 import { assignmentInboxNavigationItem, assignmentInboxSourceOptions, assignmentRegistries, directorAssignmentAccessOptions, isAssignmentInboxAccess, isDirectorAssignmentAccess, type AssignmentRegistryId } from "../contracts/directorAssignments.js";
 import type { DirectorAssignmentsService } from "../domain/directorAssignmentsService.js";
-import { collegiumAttachmentLimits, collegiumInitiativeAccessOptions, collegiumInitiativesApiPath, collegiumMeetingsApiPath, collegiumSettingsApiPath, collegiumEffectGroupsApiPath, collegiumInitiativesNavigationItem, isCollegiumInitiativeAccess } from "../contracts/collegiumInitiatives.js";
+import { collegiumAttachmentLimits, collegiumInitiativeAccessOptions, initiativeContourIds, initiativeContours, initiativeNavigationItems, isCollegiumInitiativeAccess, readInitiativeContourByAssignmentRegistry, type InitiativeContourId, type InitiativePositionAccess } from "../contracts/collegiumInitiatives.js";
 import type { CollegiumInitiativesService } from "../domain/collegiumInitiativesService.js";
 import type { CollegiumMeetingsService } from "../domain/collegiumMeetingsService.js";
 import type { CollegiumSettingsService } from "../domain/collegiumSettingsService.js";
@@ -510,9 +510,8 @@ type AppDependencies = {
     LaboratoryGreenProductQualityJournalRepository;
   directorAssignments?: DirectorAssignmentsService;
   collegiumAssignments?: DirectorAssignmentsService;
-  collegiumInitiatives?: CollegiumInitiativesService;
-  collegiumMeetings?: CollegiumMeetingsService;
-  collegiumSettings?: CollegiumSettingsService;
+  /** Задача 153: сервисы каждого контура инициатив; контур без модуля отвечает как недоступный. */
+  initiativeModules?: InitiativeModules;
   boardAssignments?: BoardAssignmentsRepository;
   warehouse1c?: Warehouse1cRepository;
   railwayWagons?: RailwayWagonsRepository;
@@ -524,6 +523,32 @@ type AppDependencies = {
   productionSnapshot?: ProductionDatabaseSnapshotService;
   now?: () => Date;
 };
+
+export type InitiativeContourModule = {
+  initiatives?: CollegiumInitiativesService;
+  meetings?: CollegiumMeetingsService;
+  settings?: CollegiumSettingsService;
+};
+export type InitiativeModules = Partial<Record<InitiativeContourId, InitiativeContourModule>>;
+
+type InitiativeArea = keyof (typeof initiativeContours)[InitiativeContourId]["apiPaths"];
+
+/** Контур и раздел модуля по префиксу пути; подмаршруты одинаковы во всех контурах. */
+function readInitiativeRoute(pathname: string) {
+  for (const contourId of initiativeContourIds) {
+    const contour = initiativeContours[contourId];
+    for (const area of Object.keys(contour.apiPaths) as InitiativeArea[]) {
+      const base = contour.apiPaths[area];
+      if (pathname === base || pathname.startsWith(`${base}/`)) return { contour, area };
+    }
+  }
+  return undefined;
+}
+
+/** Образец подпути контура: `tail` — часть после базового префикса, без `^` и `$`. */
+function initiativePathPattern(base: string, tail: string) {
+  return new RegExp(`^${escapeRegExp(base)}${tail}$`, "u");
+}
 
 type JsonPayload = Record<string, unknown> | unknown[];
 
@@ -643,9 +668,7 @@ export function createApiServer({
   laboratoryGreenProductQualityJournal,
   directorAssignments,
   collegiumAssignments,
-  collegiumInitiatives,
-  collegiumMeetings,
-  collegiumSettings,
+  initiativeModules,
   boardAssignments,
   warehouse1c,
   railwayWagons,
@@ -732,7 +755,7 @@ export function createApiServer({
           devSessions,
           authService,
           accounts,
-          collegiumInitiatives,
+          initiativeModules,
         });
         return;
       }
@@ -855,7 +878,7 @@ export function createApiServer({
           authService,
           accounts,
           audit,
-          collegiumInitiatives,
+          initiativeModules,
         });
         return;
       }
@@ -1016,13 +1039,15 @@ export function createApiServer({
         return;
       }
 
-      /** Уведомления «Инициатив Коллегии» уходят после ответа; сбой не меняет результат. */
-      const deliverCollegiumOutbox = async (outbox: readonly CollegiumNotification[]) => {
-        if (outbox.length === 0 || notificationSettings === undefined || collegiumInitiatives === undefined) return;
+      /** Уведомления инициатив контура уходят после ответа; сбой не меняет результат. */
+      const deliverInitiativeOutbox = async (contourId: InitiativeContourId, outbox: readonly CollegiumNotification[]) => {
+        const people = initiativeModules?.[contourId]?.initiatives;
+        if (outbox.length === 0 || notificationSettings === undefined || people === undefined) return;
         try {
           await deliverCollegiumNotifications({
+            contourId,
             notifications: outbox,
-            people: collegiumInitiatives,
+            people,
             notificationSettings,
             emailService: emailNotificationService,
             maxService: maxNotificationService,
@@ -1032,323 +1057,326 @@ export function createApiServer({
         }
       };
 
-      if (
-        url.pathname === collegiumInitiativesApiPath ||
-        url.pathname.startsWith(`${collegiumInitiativesApiPath}/`)
-      ) {
-        const access = await requireAuthentication(req, res, { config, devSessions, authService, accounts });
-        if (!access) return;
-        if (!collegiumInitiatives) {
-          sendJson(res, 503, { error: { code: "server_error", message: "Раздел временно недоступен." } });
-          return;
-        }
-        try {
-          const xlsxType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-          if (req.method === "GET" && (url.pathname === `${collegiumInitiativesApiPath}/export.xlsx` || url.pathname === `${collegiumInitiativesApiPath}/export.pdf`)) {
-            const registry = await collegiumInitiatives.exportRegistry(access.profile, readCollegiumInitiativeFilters(url.searchParams));
-            const isXlsx = url.pathname.endsWith(".xlsx");
-            sendCollegiumAttachment(res, {
-              fileName: isXlsx ? "Реестр инициатив Коллегии.xlsx" : "Реестр инициатив Коллегии.pdf",
-              contentType: isXlsx ? xlsxType : "application/pdf",
-              content: isXlsx
-                ? buildCollegiumRegistryXlsx(registry.initiatives, registry.name, registry.overdueIds, registry.passportRequiredIds)
-                : await renderCollegiumRegistryPdf(registry.initiatives, registry.name, registry.overdueIds),
-            });
+      // Задача 153: контур определяет префикс пути; подмаршруты и форматы одинаковы во всех контурах.
+      const initiativeRoute = readInitiativeRoute(url.pathname);
+      if (initiativeRoute !== undefined) {
+        const { contour, area } = initiativeRoute;
+        const paths = contour.apiPaths;
+        const contourModule = initiativeModules?.[contour.id];
+        const contourInitiatives = contourModule?.initiatives;
+        const contourMeetings = contourModule?.meetings;
+        const contourSettings = contourModule?.settings;
+        const deliverContourOutbox = (outbox: readonly CollegiumNotification[]) => deliverInitiativeOutbox(contour.id, outbox);
+
+        if (area === "initiatives") {
+          const access = await requireAuthentication(req, res, { config, devSessions, authService, accounts });
+          if (!access) return;
+          if (!contourInitiatives) {
+            sendJson(res, 503, { error: { code: "server_error", message: "Раздел временно недоступен." } });
             return;
           }
-          if (url.pathname === `${collegiumInitiativesApiPath}/dashboard` && req.method === "GET") {
-            sendJson(res, 200, { dashboard: await collegiumInitiatives.dashboard(access.profile) });
-            return;
-          }
-          if (url.pathname === `${collegiumInitiativesApiPath}/dashboard.pdf` && req.method === "GET") {
-            sendCollegiumAttachment(res, {
-              fileName: "Сводка инициатив Коллегии.pdf",
-              contentType: "application/pdf",
-              content: await renderCollegiumDashboardPdf(await collegiumInitiatives.dashboard(access.profile)),
-            });
-            return;
-          }
-          if (url.pathname === `${collegiumInitiativesApiPath}/attention` && req.method === "GET") {
-            sendJson(res, 200, { items: await collegiumInitiatives.attention(access.profile) });
-            return;
-          }
-          if (req.method === "GET" && (url.pathname === `${collegiumInitiativesApiPath}/board-report.pdf` || url.pathname === `${collegiumInitiativesApiPath}/board-report.xlsx`)) {
-            const report = await collegiumInitiatives.boardReport(access.profile, url.searchParams.get("quarter"));
-            const isXlsx = url.pathname.endsWith(".xlsx");
-            sendCollegiumAttachment(res, {
-              fileName: `Отчёт для СД ${report.quarter}.${isXlsx ? "xlsx" : "pdf"}`,
-              contentType: isXlsx ? xlsxType : "application/pdf",
-              content: isXlsx ? buildCollegiumBoardReportXlsx(report) : await renderCollegiumBoardReportPdf(report),
-            });
-            return;
-          }
-          const materialsPdf = /^\/api\/collegium-initiatives\/([a-zA-Z0-9-]{1,100})\/board-materials\.pdf$/u.exec(url.pathname);
-          if (materialsPdf && req.method === "GET") {
-            const { detail, name } = await collegiumInitiatives.printCard(access.profile, materialsPdf[1]);
-            sendCollegiumAttachment(res, {
-              fileName: `Материалы для СД ${detail.initiative.number}.pdf`,
-              contentType: "application/pdf",
-              content: await renderCollegiumBoardMaterialsPdf(detail, name),
-            });
-            return;
-          }
-          const cardPdf = /^\/api\/collegium-initiatives\/([a-zA-Z0-9-]{1,100})\/card\.pdf$/u.exec(url.pathname);
-          if (cardPdf && req.method === "GET") {
-            const { detail, name } = await collegiumInitiatives.printCard(access.profile, cardPdf[1]);
-            sendCollegiumAttachment(res, {
-              fileName: `Инициатива ${detail.initiative.number}.pdf`,
-              contentType: "application/pdf",
-              content: await renderCollegiumInitiativeCardPdf(detail, name),
-            });
-            return;
-          }
-          const match = /^\/api\/collegium-initiatives(?:\/([a-zA-Z0-9-]{1,100})(?:\/(actions|comments|attachments|result|passport|roles|verification|effects)(?:\/([a-zA-Z0-9-]{1,100})(?:\/(resolve|fact|verdict))?)?)?)?$/u.exec(url.pathname);
-          if (!match) throw new CollegiumInitiativeError("Страница не найдена.", 404);
-          const [, id, section, itemId, itemAction] = match;
-          if (id && section === "roles" && !itemId && req.method === "POST") {
-            const outbox: CollegiumOutbox = [];
-            sendJson(res, 200, { initiative: await collegiumInitiatives.assignRoles(access.profile, id, await readJsonBody(req), outbox) });
-            await deliverCollegiumOutbox(outbox);
-          } else if (id && section === "verification" && !itemId && req.method === "POST") {
-            sendJson(res, 200, { initiative: await collegiumInitiatives.recordConclusion(access.profile, id, await readJsonBody(req)) });
-          } else if (id && section === "effects" && itemId && itemAction === "fact" && req.method === "POST") {
-            sendJson(res, 200, { initiative: await collegiumInitiatives.recordEffectFact(access.profile, id, itemId, await readJsonBody(req)) });
-          } else if (id && section === "effects" && itemId && itemAction === "verdict" && req.method === "POST") {
-            sendJson(res, 200, { initiative: await collegiumInitiatives.recordEffectVerdict(access.profile, id, itemId, await readJsonBody(req)) });
-          } else if (id && section === "passport" && !itemId && req.method === "PUT") {
-            if (Number(req.headers["content-length"]) > maxCollegiumPassportBodyBytes) {
-              req.resume();
-              throw new CollegiumInitiativeError("Паспорт слишком большой: сократите тексты.", 413);
+          try {
+            const xlsxType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            if (req.method === "GET" && (url.pathname === `${paths.initiatives}/export.xlsx` || url.pathname === `${paths.initiatives}/export.pdf`)) {
+              const registry = await contourInitiatives.exportRegistry(access.profile, readCollegiumInitiativeFilters(url.searchParams));
+              const isXlsx = url.pathname.endsWith(".xlsx");
+              sendCollegiumAttachment(res, {
+                fileName: `Реестр инициатив ${contour.terms.bodyGenitive}.${isXlsx ? "xlsx" : "pdf"}`,
+                contentType: isXlsx ? xlsxType : "application/pdf",
+                content: isXlsx
+                  ? buildCollegiumRegistryXlsx(contour.id, registry.initiatives, registry.name, registry.overdueIds, registry.passportRequiredIds)
+                  : await renderCollegiumRegistryPdf(contour.id, registry.initiatives, registry.name, registry.overdueIds),
+              });
+              return;
             }
-            const body = await readJsonBody(req, maxCollegiumPassportBodyBytes).catch((error: unknown) => {
-              if (error instanceof Error && error.message === "Request body is too large.") {
+            if (url.pathname === `${paths.initiatives}/dashboard` && req.method === "GET") {
+              sendJson(res, 200, { dashboard: await contourInitiatives.dashboard(access.profile) });
+              return;
+            }
+            if (url.pathname === `${paths.initiatives}/dashboard.pdf` && req.method === "GET") {
+              sendCollegiumAttachment(res, {
+                fileName: `Сводка инициатив ${contour.terms.bodyGenitive}.pdf`,
+                contentType: "application/pdf",
+                content: await renderCollegiumDashboardPdf(contour.id, await contourInitiatives.dashboard(access.profile)),
+              });
+              return;
+            }
+            if (url.pathname === `${paths.initiatives}/attention` && req.method === "GET") {
+              sendJson(res, 200, { items: await contourInitiatives.attention(access.profile) });
+              return;
+            }
+            if (req.method === "GET" && (url.pathname === `${paths.initiatives}/board-report.pdf` || url.pathname === `${paths.initiatives}/board-report.xlsx`)) {
+              const report = await contourInitiatives.boardReport(access.profile, url.searchParams.get("quarter"));
+              const isXlsx = url.pathname.endsWith(".xlsx");
+              sendCollegiumAttachment(res, {
+                fileName: `Отчёт для СД ${report.quarter}.${isXlsx ? "xlsx" : "pdf"}`,
+                contentType: isXlsx ? xlsxType : "application/pdf",
+                content: isXlsx ? buildCollegiumBoardReportXlsx(contour.id, report) : await renderCollegiumBoardReportPdf(contour.id, report),
+              });
+              return;
+            }
+            const materialsPdf = initiativePathPattern(paths.initiatives, String.raw`\/([a-zA-Z0-9-]{1,100})\/board-materials\.pdf`).exec(url.pathname);
+            if (materialsPdf && req.method === "GET") {
+              const { detail, name } = await contourInitiatives.printCard(access.profile, materialsPdf[1]);
+              sendCollegiumAttachment(res, {
+                fileName: `Материалы для СД ${detail.initiative.number}.pdf`,
+                contentType: "application/pdf",
+                content: await renderCollegiumBoardMaterialsPdf(contour.id, detail, name),
+              });
+              return;
+            }
+            const cardPdf = initiativePathPattern(paths.initiatives, String.raw`\/([a-zA-Z0-9-]{1,100})\/card\.pdf`).exec(url.pathname);
+            if (cardPdf && req.method === "GET") {
+              const { detail, name } = await contourInitiatives.printCard(access.profile, cardPdf[1]);
+              sendCollegiumAttachment(res, {
+                fileName: `Инициатива ${detail.initiative.number}.pdf`,
+                contentType: "application/pdf",
+                content: await renderCollegiumInitiativeCardPdf(contour.id, detail, name),
+              });
+              return;
+            }
+            const match = initiativePathPattern(paths.initiatives, String.raw`(?:\/([a-zA-Z0-9-]{1,100})(?:\/(actions|comments|attachments|result|passport|roles|verification|effects)(?:\/([a-zA-Z0-9-]{1,100})(?:\/(resolve|fact|verdict))?)?)?)?`).exec(url.pathname);
+            if (!match) throw new CollegiumInitiativeError("Страница не найдена.", 404);
+            const [, id, section, itemId, itemAction] = match;
+            if (id && section === "roles" && !itemId && req.method === "POST") {
+              const outbox: CollegiumOutbox = [];
+              sendJson(res, 200, { initiative: await contourInitiatives.assignRoles(access.profile, id, await readJsonBody(req), outbox) });
+              await deliverContourOutbox(outbox);
+            } else if (id && section === "verification" && !itemId && req.method === "POST") {
+              sendJson(res, 200, { initiative: await contourInitiatives.recordConclusion(access.profile, id, await readJsonBody(req)) });
+            } else if (id && section === "effects" && itemId && itemAction === "fact" && req.method === "POST") {
+              sendJson(res, 200, { initiative: await contourInitiatives.recordEffectFact(access.profile, id, itemId, await readJsonBody(req)) });
+            } else if (id && section === "effects" && itemId && itemAction === "verdict" && req.method === "POST") {
+              sendJson(res, 200, { initiative: await contourInitiatives.recordEffectVerdict(access.profile, id, itemId, await readJsonBody(req)) });
+            } else if (id && section === "passport" && !itemId && req.method === "PUT") {
+              if (Number(req.headers["content-length"]) > maxCollegiumPassportBodyBytes) {
+                req.resume();
                 throw new CollegiumInitiativeError("Паспорт слишком большой: сократите тексты.", 413);
               }
-              throw error;
-            });
-            sendJson(res, 200, { initiative: await collegiumInitiatives.savePassport(access.profile, id, body) });
-          } else if (id && section === "result" && !itemId && req.method === "POST") {
-            sendJson(res, 200, { initiative: await collegiumInitiatives.recordResult(access.profile, id, await readJsonBody(req)) });
-          } else if (id && section === "actions" && !itemId && req.method === "POST") {
-            const outbox: CollegiumOutbox = [];
-            sendJson(res, 200, { initiative: await collegiumInitiatives.act(access.profile, id, await readJsonBody(req), outbox) });
-            await deliverCollegiumOutbox(outbox);
-          } else if (id && section === "comments" && !itemId && req.method === "POST") {
-            sendJson(res, 201, { comment: await collegiumInitiatives.comment(access.profile, id, await readJsonBody(req)) });
-          } else if (id && section === "comments" && itemId && itemAction === "resolve" && req.method === "POST") {
-            sendJson(res, 200, { comment: await collegiumInitiatives.resolveComment(access.profile, id, itemId) });
-          } else if (id && section === "attachments" && !itemId && req.method === "POST") {
-            // Rights, status and limits are checked before the body is read.
-            let fileName: string;
-            try {
-              fileName = await collegiumInitiatives.prepareFileUpload(
-                access.profile,
-                id,
-                url.searchParams.get("fileName"),
-                Number(req.headers["content-length"]),
-              );
-            } catch (error) {
-              // Drain the rejected upload so the connection stays usable.
-              req.resume();
-              throw error;
-            }
-            let content: Buffer;
-            try {
-              content = await readBinaryBody(req, collegiumAttachmentLimits.maxFileBytes);
-            } catch (error) {
-              if (error instanceof RequestBodyTooLargeError) {
-                throw new CollegiumInitiativeError("Размер одного файла не должен превышать 7 МБ.", 413);
+              const body = await readJsonBody(req, maxCollegiumPassportBodyBytes).catch((error: unknown) => {
+                if (error instanceof Error && error.message === "Request body is too large.") {
+                  throw new CollegiumInitiativeError("Паспорт слишком большой: сократите тексты.", 413);
+                }
+                throw error;
+              });
+              sendJson(res, 200, { initiative: await contourInitiatives.savePassport(access.profile, id, body) });
+            } else if (id && section === "result" && !itemId && req.method === "POST") {
+              sendJson(res, 200, { initiative: await contourInitiatives.recordResult(access.profile, id, await readJsonBody(req)) });
+            } else if (id && section === "actions" && !itemId && req.method === "POST") {
+              const outbox: CollegiumOutbox = [];
+              sendJson(res, 200, { initiative: await contourInitiatives.act(access.profile, id, await readJsonBody(req), outbox) });
+              await deliverContourOutbox(outbox);
+            } else if (id && section === "comments" && !itemId && req.method === "POST") {
+              sendJson(res, 201, { comment: await contourInitiatives.comment(access.profile, id, await readJsonBody(req)) });
+            } else if (id && section === "comments" && itemId && itemAction === "resolve" && req.method === "POST") {
+              sendJson(res, 200, { comment: await contourInitiatives.resolveComment(access.profile, id, itemId) });
+            } else if (id && section === "attachments" && !itemId && req.method === "POST") {
+              // Rights, status and limits are checked before the body is read.
+              let fileName: string;
+              try {
+                fileName = await contourInitiatives.prepareFileUpload(
+                  access.profile,
+                  id,
+                  url.searchParams.get("fileName"),
+                  Number(req.headers["content-length"]),
+                );
+              } catch (error) {
+                // Drain the rejected upload so the connection stays usable.
+                req.resume();
+                throw error;
               }
-              throw error;
-            }
-            sendJson(res, 201, { attachment: await collegiumInitiatives.addFile(access.profile, id, fileName, content) });
-          } else if (id && section === "attachments" && itemId === "links" && !itemAction && req.method === "POST") {
-            sendJson(res, 201, { attachment: await collegiumInitiatives.addLink(access.profile, id, await readJsonBody(req)) });
-          } else if (id && section === "attachments" && itemId && !itemAction && req.method === "GET") {
-            sendCollegiumAttachment(res, await collegiumInitiatives.readFile(access.profile, id, itemId));
-          } else if (id && section === "attachments" && itemId && !itemAction && req.method === "DELETE") {
-            await collegiumInitiatives.deleteAttachment(access.profile, id, itemId);
-            sendJson(res, 200, { ok: true });
-          } else if (section) throw new CollegiumInitiativeError("Действие недоступно.", 405);
-          else if (!id && req.method === "GET") sendJson(res, 200, await collegiumInitiatives.list(access.profile, readCollegiumInitiativeFilters(url.searchParams)));
-          else if (!id && req.method === "POST") {
-            const outbox: CollegiumOutbox = [];
-            sendJson(res, 201, { initiative: await collegiumInitiatives.create(access.profile, await readJsonBody(req), outbox) });
-            await deliverCollegiumOutbox(outbox);
-          }
-          else if (id && req.method === "GET") sendJson(res, 200, await collegiumInitiatives.read(access.profile, id));
-          else if (id && req.method === "PATCH") {
-            const outbox: CollegiumOutbox = [];
-            sendJson(res, 200, { initiative: await collegiumInitiatives.update(access.profile, id, await readJsonBody(req), outbox) });
-            await deliverCollegiumOutbox(outbox);
-          }
-          else throw new CollegiumInitiativeError("Действие недоступно.", 405);
-        } catch (error) {
-          if (isDatabaseLockConflict(error)) {
-            sendJson(res, 409, { error: { code: "invalid_response", message: "Данные одновременно меняет другой пользователь. Повторите действие." } });
-            return;
-          }
-          if (!(error instanceof CollegiumInitiativeError)) throw error;
-          sendJson(res, error.status, { error: { code: error.status === 403 ? "access_denied" : "invalid_response", message: error.message } });
-        }
-        return;
-      }
-
-      if (url.pathname === collegiumEffectGroupsApiPath || url.pathname.startsWith(`${collegiumEffectGroupsApiPath}/`)) {
-        const access = await requireAuthentication(req, res, { config, devSessions, authService, accounts });
-        if (!access) return;
-        if (!collegiumInitiatives) {
-          sendJson(res, 503, { error: { code: "server_error", message: "Раздел временно недоступен." } });
-          return;
-        }
-        try {
-          const factMatch = /^\/api\/collegium-effect-groups\/([a-zA-Z0-9-]{1,36})\/fact$/u.exec(url.pathname);
-          if (url.pathname === collegiumEffectGroupsApiPath && req.method === "PUT") {
-            sendJson(res, 200, await collegiumInitiatives.saveEffectGroup(access.profile, await readJsonBody(req)));
-          } else if (factMatch && req.method === "POST") {
-            sendJson(res, 200, await collegiumInitiatives.recordEffectGroupFact(access.profile, factMatch[1], await readJsonBody(req)));
-          } else {
-            throw new CollegiumInitiativeError("Страница не найдена.", 404);
-          }
-        } catch (error) {
-          // The unique (initiative, effect) key settles a race between two groups.
-          if (isDatabaseLockConflict(error) || (error as { code?: unknown } | null)?.code === "ER_DUP_ENTRY") {
-            sendJson(res, 409, { error: { code: "invalid_response", message: "Данные одновременно меняет другой пользователь. Повторите действие." } });
-            return;
-          }
-          if (!(error instanceof CollegiumInitiativeError)) throw error;
-          sendJson(res, error.status, { error: { code: error.status === 403 ? "access_denied" : "invalid_response", message: error.message } });
-        }
-        return;
-      }
-
-      if (
-        url.pathname === collegiumSettingsApiPath ||
-        url.pathname.startsWith(`${collegiumSettingsApiPath}/`)
-      ) {
-        const access = await requireAuthentication(req, res, { config, devSessions, authService, accounts });
-        if (!access) return;
-        if (!collegiumSettings) {
-          sendJson(res, 503, { error: { code: "server_error", message: "Раздел временно недоступен." } });
-          return;
-        }
-        try {
-          const match = /^\/api\/collegium-settings(?:\/reference(?:\/([a-z_]{1,20})\/([a-zA-Z0-9_-]{1,60}))?)?$/u.exec(url.pathname);
-          if (!match) throw new CollegiumInitiativeError("Страница не найдена.", 404);
-          const [, kind, code] = match;
-          const isReference = url.pathname.startsWith(`${collegiumSettingsApiPath}/reference`);
-          if (!isReference && req.method === "GET") {
-            sendJson(res, 200, await collegiumSettings.read(access.profile));
-          } else if (!isReference && req.method === "PUT") {
-            sendJson(res, 200, { settings: await collegiumSettings.updateSettings(access.profile, await readJsonBody(req)) });
-          } else if (isReference && !kind && req.method === "POST") {
-            sendJson(res, 201, { reference: await collegiumSettings.createReference(access.profile, await readJsonBody(req)) });
-          } else if (isReference && kind && code && req.method === "PATCH") {
-            sendJson(res, 200, { reference: await collegiumSettings.updateReference(access.profile, kind, code, await readJsonBody(req)) });
-          } else {
-            throw new CollegiumInitiativeError("Действие недоступно.", 405);
-          }
-        } catch (error) {
-          if (isDatabaseLockConflict(error)) {
-            sendJson(res, 409, { error: { code: "invalid_response", message: "Данные одновременно меняет другой пользователь. Повторите действие." } });
-            return;
-          }
-          if (!(error instanceof CollegiumInitiativeError)) throw error;
-          sendJson(res, error.status, { error: { code: error.status === 403 ? "access_denied" : "invalid_response", message: error.message } });
-        }
-        return;
-      }
-
-      if (
-        url.pathname === collegiumMeetingsApiPath ||
-        url.pathname.startsWith(`${collegiumMeetingsApiPath}/`)
-      ) {
-        const access = await requireAuthentication(req, res, { config, devSessions, authService, accounts });
-        if (!access) return;
-        if (!collegiumMeetings) {
-          sendJson(res, 503, { error: { code: "server_error", message: "Раздел временно недоступен." } });
-          return;
-        }
-        try {
-          const protocolPdf = /^\/api\/collegium-meetings\/([a-zA-Z0-9-]{1,100})\/protocol\.pdf$/u.exec(url.pathname);
-          if (protocolPdf && req.method === "GET") {
-            const { meeting } = await collegiumMeetings.read(access.profile, protocolPdf[1]);
-            sendCollegiumAttachment(res, {
-              fileName: `Протокол ${meeting.number}.pdf`,
-              contentType: "application/pdf",
-              content: await renderCollegiumProtocolPdf(meeting),
-            });
-            return;
-          }
-          const match = /^\/api\/collegium-meetings(?:\/([a-zA-Z0-9-]{1,100})(?:\/(items|protocol|cancel|attachments)(?:\/([a-zA-Z0-9-]{1,100})(?:\/(remove|discussion|decision))?)?)?)?$/u.exec(url.pathname);
-          if (!match) throw new CollegiumInitiativeError("Страница не найдена.", 404);
-          const [, id, section, itemId, itemAction] = match;
-          const profile = access.profile;
-          if (!id) {
-            if (req.method === "GET") sendJson(res, 200, await collegiumMeetings.list(profile));
-            else if (req.method === "POST") sendJson(res, 201, { meeting: await collegiumMeetings.create(profile, await readJsonBody(req)) });
-            else throw new CollegiumInitiativeError("Действие недоступно.", 405);
-          } else if (!section) {
-            if (req.method === "GET") sendJson(res, 200, await collegiumMeetings.read(profile, id));
-            else if (req.method === "PATCH") sendJson(res, 200, { meeting: await collegiumMeetings.updateDetails(profile, id, await readJsonBody(req)) });
-            else throw new CollegiumInitiativeError("Действие недоступно.", 405);
-          } else if (section === "items" && !itemId && req.method === "POST") {
-            const outbox: CollegiumOutbox = [];
-            sendJson(res, 200, { meeting: await collegiumMeetings.addItem(profile, id, await readJsonBody(req), outbox) });
-            await deliverCollegiumOutbox(outbox);
-          } else if (section === "items" && itemId && itemAction && req.method === "POST") {
-            const body = await readJsonBody(req);
-            const meeting = itemAction === "remove"
-              ? await collegiumMeetings.removeItem(profile, id, itemId, body)
-              : itemAction === "discussion"
-                ? await collegiumMeetings.startDiscussion(profile, id, itemId, body)
-                : await collegiumMeetings.setDecision(profile, id, itemId, body);
-            sendJson(res, 200, { meeting });
-          } else if (section === "protocol" && !itemId && req.method === "PATCH") {
-            sendJson(res, 200, { meeting: await collegiumMeetings.updateProtocol(profile, id, await readJsonBody(req)) });
-          } else if (section === "protocol" && itemId === "draft" && !itemAction && req.method === "POST") {
-            sendJson(res, 200, { meeting: await collegiumMeetings.generateProtocol(profile, id, await readJsonBody(req)) });
-          } else if (section === "protocol" && itemId === "approve" && !itemAction && req.method === "POST") {
-            const outbox: CollegiumOutbox = [];
-            sendJson(res, 200, { meeting: await collegiumMeetings.approveProtocol(profile, id, await readJsonBody(req), outbox) });
-            await deliverCollegiumOutbox(outbox);
-          } else if (section === "cancel" && !itemId && req.method === "POST") {
-            sendJson(res, 200, { meeting: await collegiumMeetings.cancel(profile, id, await readJsonBody(req)) });
-          } else if (section === "attachments" && !itemId && req.method === "POST") {
-            let fileName: string;
-            try {
-              fileName = await collegiumMeetings.prepareFileUpload(profile, id, url.searchParams.get("fileName"), Number(req.headers["content-length"]));
-            } catch (error) {
-              req.resume();
-              throw error;
-            }
-            let content: Buffer;
-            try {
-              content = await readBinaryBody(req, collegiumAttachmentLimits.maxFileBytes);
-            } catch (error) {
-              if (error instanceof RequestBodyTooLargeError) {
-                throw new CollegiumInitiativeError("Размер одного файла не должен превышать 7 МБ.", 413);
+              let content: Buffer;
+              try {
+                content = await readBinaryBody(req, collegiumAttachmentLimits.maxFileBytes);
+              } catch (error) {
+                if (error instanceof RequestBodyTooLargeError) {
+                  throw new CollegiumInitiativeError("Размер одного файла не должен превышать 7 МБ.", 413);
+                }
+                throw error;
               }
-              throw error;
+              sendJson(res, 201, { attachment: await contourInitiatives.addFile(access.profile, id, fileName, content) });
+            } else if (id && section === "attachments" && itemId === "links" && !itemAction && req.method === "POST") {
+              sendJson(res, 201, { attachment: await contourInitiatives.addLink(access.profile, id, await readJsonBody(req)) });
+            } else if (id && section === "attachments" && itemId && !itemAction && req.method === "GET") {
+              sendCollegiumAttachment(res, await contourInitiatives.readFile(access.profile, id, itemId));
+            } else if (id && section === "attachments" && itemId && !itemAction && req.method === "DELETE") {
+              await contourInitiatives.deleteAttachment(access.profile, id, itemId);
+              sendJson(res, 200, { ok: true });
+            } else if (section) throw new CollegiumInitiativeError("Действие недоступно.", 405);
+            else if (!id && req.method === "GET") sendJson(res, 200, await contourInitiatives.list(access.profile, readCollegiumInitiativeFilters(url.searchParams)));
+            else if (!id && req.method === "POST") {
+              const outbox: CollegiumOutbox = [];
+              sendJson(res, 201, { initiative: await contourInitiatives.create(access.profile, await readJsonBody(req), outbox) });
+              await deliverContourOutbox(outbox);
             }
-            sendJson(res, 201, { attachment: await collegiumMeetings.addFile(profile, id, fileName, content) });
-          } else if (section === "attachments" && itemId === "links" && !itemAction && req.method === "POST") {
-            sendJson(res, 201, { attachment: await collegiumMeetings.addLink(profile, id, await readJsonBody(req)) });
-          } else if (section === "attachments" && itemId && !itemAction && req.method === "GET") {
-            sendCollegiumAttachment(res, await collegiumMeetings.readFile(profile, id, itemId));
-          } else if (section === "attachments" && itemId && !itemAction && req.method === "DELETE") {
-            await collegiumMeetings.deleteAttachment(profile, id, itemId);
-            sendJson(res, 200, { ok: true });
-          } else throw new CollegiumInitiativeError("Действие недоступно.", 405);
-        } catch (error) {
-          if (isDatabaseLockConflict(error)) {
-            sendJson(res, 409, { error: { code: "invalid_response", message: "Данные одновременно меняет другой пользователь. Повторите действие." } });
+            else if (id && req.method === "GET") sendJson(res, 200, await contourInitiatives.read(access.profile, id));
+            else if (id && req.method === "PATCH") {
+              const outbox: CollegiumOutbox = [];
+              sendJson(res, 200, { initiative: await contourInitiatives.update(access.profile, id, await readJsonBody(req), outbox) });
+              await deliverContourOutbox(outbox);
+            }
+            else throw new CollegiumInitiativeError("Действие недоступно.", 405);
+          } catch (error) {
+            if (isDatabaseLockConflict(error)) {
+              sendJson(res, 409, { error: { code: "invalid_response", message: "Данные одновременно меняет другой пользователь. Повторите действие." } });
+              return;
+            }
+            if (!(error instanceof CollegiumInitiativeError)) throw error;
+            sendJson(res, error.status, { error: { code: error.status === 403 ? "access_denied" : "invalid_response", message: error.message } });
+          }
+          return;
+        }
+
+        if (area === "effectGroups") {
+          const access = await requireAuthentication(req, res, { config, devSessions, authService, accounts });
+          if (!access) return;
+          if (!contourInitiatives) {
+            sendJson(res, 503, { error: { code: "server_error", message: "Раздел временно недоступен." } });
             return;
           }
-          if (!(error instanceof CollegiumInitiativeError)) throw error;
-          sendJson(res, error.status, { error: { code: error.status === 403 ? "access_denied" : "invalid_response", message: error.message } });
+          try {
+            const factMatch = initiativePathPattern(paths.effectGroups, String.raw`\/([a-zA-Z0-9-]{1,36})\/fact`).exec(url.pathname);
+            if (url.pathname === paths.effectGroups && req.method === "PUT") {
+              sendJson(res, 200, await contourInitiatives.saveEffectGroup(access.profile, await readJsonBody(req)));
+            } else if (factMatch && req.method === "POST") {
+              sendJson(res, 200, await contourInitiatives.recordEffectGroupFact(access.profile, factMatch[1], await readJsonBody(req)));
+            } else {
+              throw new CollegiumInitiativeError("Страница не найдена.", 404);
+            }
+          } catch (error) {
+            // The unique (initiative, effect) key settles a race between two groups.
+            if (isDatabaseLockConflict(error) || (error as { code?: unknown } | null)?.code === "ER_DUP_ENTRY") {
+              sendJson(res, 409, { error: { code: "invalid_response", message: "Данные одновременно меняет другой пользователь. Повторите действие." } });
+              return;
+            }
+            if (!(error instanceof CollegiumInitiativeError)) throw error;
+            sendJson(res, error.status, { error: { code: error.status === 403 ? "access_denied" : "invalid_response", message: error.message } });
+          }
+          return;
         }
-        return;
+
+        if (area === "settings") {
+          const access = await requireAuthentication(req, res, { config, devSessions, authService, accounts });
+          if (!access) return;
+          if (!contourSettings) {
+            sendJson(res, 503, { error: { code: "server_error", message: "Раздел временно недоступен." } });
+            return;
+          }
+          try {
+            const match = initiativePathPattern(paths.settings, String.raw`(?:\/reference(?:\/([a-z_]{1,20})\/([a-zA-Z0-9_-]{1,60}))?)?`).exec(url.pathname);
+            if (!match) throw new CollegiumInitiativeError("Страница не найдена.", 404);
+            const [, kind, code] = match;
+            const isReference = url.pathname.startsWith(`${paths.settings}/reference`);
+            if (!isReference && req.method === "GET") {
+              sendJson(res, 200, await contourSettings.read(access.profile));
+            } else if (!isReference && req.method === "PUT") {
+              sendJson(res, 200, { settings: await contourSettings.updateSettings(access.profile, await readJsonBody(req)) });
+            } else if (isReference && !kind && req.method === "POST") {
+              sendJson(res, 201, { reference: await contourSettings.createReference(access.profile, await readJsonBody(req)) });
+            } else if (isReference && kind && code && req.method === "PATCH") {
+              sendJson(res, 200, { reference: await contourSettings.updateReference(access.profile, kind, code, await readJsonBody(req)) });
+            } else {
+              throw new CollegiumInitiativeError("Действие недоступно.", 405);
+            }
+          } catch (error) {
+            if (isDatabaseLockConflict(error)) {
+              sendJson(res, 409, { error: { code: "invalid_response", message: "Данные одновременно меняет другой пользователь. Повторите действие." } });
+              return;
+            }
+            if (!(error instanceof CollegiumInitiativeError)) throw error;
+            sendJson(res, error.status, { error: { code: error.status === 403 ? "access_denied" : "invalid_response", message: error.message } });
+          }
+          return;
+        }
+
+        if (area === "meetings") {
+          const access = await requireAuthentication(req, res, { config, devSessions, authService, accounts });
+          if (!access) return;
+          if (!contourMeetings) {
+            sendJson(res, 503, { error: { code: "server_error", message: "Раздел временно недоступен." } });
+            return;
+          }
+          try {
+            const protocolPdf = initiativePathPattern(paths.meetings, String.raw`\/([a-zA-Z0-9-]{1,100})\/protocol\.pdf`).exec(url.pathname);
+            if (protocolPdf && req.method === "GET") {
+              const { meeting } = await contourMeetings.read(access.profile, protocolPdf[1]);
+              sendCollegiumAttachment(res, {
+                fileName: `Протокол ${meeting.number}.pdf`,
+                contentType: "application/pdf",
+                content: await renderCollegiumProtocolPdf(contour.id, meeting),
+              });
+              return;
+            }
+            const match = initiativePathPattern(paths.meetings, String.raw`(?:\/([a-zA-Z0-9-]{1,100})(?:\/(items|protocol|cancel|attachments)(?:\/([a-zA-Z0-9-]{1,100})(?:\/(remove|discussion|decision))?)?)?)?`).exec(url.pathname);
+            if (!match) throw new CollegiumInitiativeError("Страница не найдена.", 404);
+            const [, id, section, itemId, itemAction] = match;
+            const profile = access.profile;
+            if (!id) {
+              if (req.method === "GET") sendJson(res, 200, await contourMeetings.list(profile));
+              else if (req.method === "POST") sendJson(res, 201, { meeting: await contourMeetings.create(profile, await readJsonBody(req)) });
+              else throw new CollegiumInitiativeError("Действие недоступно.", 405);
+            } else if (!section) {
+              if (req.method === "GET") sendJson(res, 200, await contourMeetings.read(profile, id));
+              else if (req.method === "PATCH") sendJson(res, 200, { meeting: await contourMeetings.updateDetails(profile, id, await readJsonBody(req)) });
+              else throw new CollegiumInitiativeError("Действие недоступно.", 405);
+            } else if (section === "items" && !itemId && req.method === "POST") {
+              const outbox: CollegiumOutbox = [];
+              sendJson(res, 200, { meeting: await contourMeetings.addItem(profile, id, await readJsonBody(req), outbox) });
+              await deliverContourOutbox(outbox);
+            } else if (section === "items" && itemId && itemAction && req.method === "POST") {
+              const body = await readJsonBody(req);
+              const meeting = itemAction === "remove"
+                ? await contourMeetings.removeItem(profile, id, itemId, body)
+                : itemAction === "discussion"
+                  ? await contourMeetings.startDiscussion(profile, id, itemId, body)
+                  : await contourMeetings.setDecision(profile, id, itemId, body);
+              sendJson(res, 200, { meeting });
+            } else if (section === "protocol" && !itemId && req.method === "PATCH") {
+              sendJson(res, 200, { meeting: await contourMeetings.updateProtocol(profile, id, await readJsonBody(req)) });
+            } else if (section === "protocol" && itemId === "draft" && !itemAction && req.method === "POST") {
+              sendJson(res, 200, { meeting: await contourMeetings.generateProtocol(profile, id, await readJsonBody(req)) });
+            } else if (section === "protocol" && itemId === "approve" && !itemAction && req.method === "POST") {
+              const outbox: CollegiumOutbox = [];
+              sendJson(res, 200, { meeting: await contourMeetings.approveProtocol(profile, id, await readJsonBody(req), outbox) });
+              await deliverContourOutbox(outbox);
+            } else if (section === "cancel" && !itemId && req.method === "POST") {
+              sendJson(res, 200, { meeting: await contourMeetings.cancel(profile, id, await readJsonBody(req)) });
+            } else if (section === "attachments" && !itemId && req.method === "POST") {
+              let fileName: string;
+              try {
+                fileName = await contourMeetings.prepareFileUpload(profile, id, url.searchParams.get("fileName"), Number(req.headers["content-length"]));
+              } catch (error) {
+                req.resume();
+                throw error;
+              }
+              let content: Buffer;
+              try {
+                content = await readBinaryBody(req, collegiumAttachmentLimits.maxFileBytes);
+              } catch (error) {
+                if (error instanceof RequestBodyTooLargeError) {
+                  throw new CollegiumInitiativeError("Размер одного файла не должен превышать 7 МБ.", 413);
+                }
+                throw error;
+              }
+              sendJson(res, 201, { attachment: await contourMeetings.addFile(profile, id, fileName, content) });
+            } else if (section === "attachments" && itemId === "links" && !itemAction && req.method === "POST") {
+              sendJson(res, 201, { attachment: await contourMeetings.addLink(profile, id, await readJsonBody(req)) });
+            } else if (section === "attachments" && itemId && !itemAction && req.method === "GET") {
+              sendCollegiumAttachment(res, await contourMeetings.readFile(profile, id, itemId));
+            } else if (section === "attachments" && itemId && !itemAction && req.method === "DELETE") {
+              await contourMeetings.deleteAttachment(profile, id, itemId);
+              sendJson(res, 200, { ok: true });
+            } else throw new CollegiumInitiativeError("Действие недоступно.", 405);
+          } catch (error) {
+            if (isDatabaseLockConflict(error)) {
+              sendJson(res, 409, { error: { code: "invalid_response", message: "Данные одновременно меняет другой пользователь. Повторите действие." } });
+              return;
+            }
+            if (!(error instanceof CollegiumInitiativeError)) throw error;
+            sendJson(res, error.status, { error: { code: error.status === 403 ? "access_denied" : "invalid_response", message: error.message } });
+          }
+          return;
+        }
       }
 
       const employeeAssignmentSection = /^\/api\/(director-assignments|collegium-assignments|personnel)(?:\/|$)/u.exec(url.pathname)?.[1];
@@ -1406,9 +1434,13 @@ export function createApiServer({
             const assignment = await assignmentsService.save(profile, await readJsonBody(req));
             sendJson(res, 201, { assignment });
             // Задача 135: поручение из инициативы — уведомление после сохранения.
-            if (registryId === "collegium" && assignment.sourceInitiativeId && collegiumInitiatives) {
-              await deliverCollegiumOutbox(
-                await collegiumInitiatives.assignmentCreatedNotifications(profile, assignment.sourceInitiativeId, assignment.number),
+            // Контур определяет реестр: поручение ГД — инициатива Управленцев, поручение Коллегии — инициатива Коллегии.
+            const sourceContour = readInitiativeContourByAssignmentRegistry(registryId);
+            const sourceInitiatives = sourceContour === undefined ? undefined : initiativeModules?.[sourceContour.id]?.initiatives;
+            if (sourceContour !== undefined && assignment.sourceInitiativeId && sourceInitiatives) {
+              await deliverInitiativeOutbox(
+                sourceContour.id,
+                await sourceInitiatives.assignmentCreatedNotifications(profile, assignment.sourceInitiativeId, assignment.number),
               );
             }
           }
@@ -8940,7 +8972,7 @@ async function handleAuditEventRequest({
   authService,
   accounts,
   audit,
-  collegiumInitiatives,
+  initiativeModules,
 }: {
   req: IncomingMessage;
   res: ServerResponse;
@@ -8949,7 +8981,7 @@ async function handleAuditEventRequest({
   authService: AuthSessionService | undefined;
     accounts?: AccountsRepository | undefined;
   audit: AuditRepository;
-  collegiumInitiatives?: CollegiumInitiativesService | undefined;
+  initiativeModules?: InitiativeModules | undefined;
 }) {
   if (req.method !== "POST") {
     sendJson(res, 405, {
@@ -8986,7 +9018,7 @@ async function handleAuditEventRequest({
   }
 
   if (!canProfileViewAuditScreen(
-    applyInstanceProfile(config.instance?.navigation, await withCollegiumRoleNavigation(access.profile, collegiumInitiatives)),
+    applyInstanceProfile(config.instance?.navigation, await withInitiativeRoleNavigation(access.profile, initiativeModules)),
     screen,
   )) {
     sendJson(res, 403, {
@@ -10658,7 +10690,7 @@ function readNavigationAccessLevelLabel(
     "business.railway_wagons:dispatcher": "Диспетчер",
     ...Object.fromEntries(assignmentInboxSourceOptions.map(({ id, label }) => [`${assignmentInboxNavigationItem}:${id}`, label])),
     ...Object.fromEntries(directorAssignmentAccessOptions.map(({ id, label }) => [`${assignmentRegistries.director.navigationItem}:${id}`, label])),
-    ...Object.fromEntries(collegiumInitiativeAccessOptions.map(({ id, label }) => [`${collegiumInitiativesNavigationItem}:${id}`, label])),
+    ...Object.fromEntries(initiativeNavigationItems.flatMap((initiativeItem) => collegiumInitiativeAccessOptions.map(({ id, label }) => [`${initiativeItem}:${id}`, label]))),
   };
 
   return labels[`${navigationItem}:${level}`] ?? level;
@@ -10684,7 +10716,8 @@ function readNavigationItemLabel(item: AccountNavigationItem) {
     "business.board_assignments": "Поручения Совета директоров",
     "business.director_assignments": "Поручения генерального директора",
     "business.collegium_assignments": "Поручения Коллегии",
-    "business.collegium_initiatives": "Инициативы Коллегии",
+    "business.collegium_initiatives": initiativeContours.collegium.title,
+    "business.manager_initiatives": initiativeContours.managers.title,
     "business.personnel": "Сотрудники",
     "business.warehouse_1c": "Склад 1С",
     "business.railway_wagons": "ЖД Вагоны",
@@ -13964,7 +13997,7 @@ function validateCreatePositionRequest(input: unknown, instance?: InstanceNaviga
       key !== "directorAssignmentAccess" &&
       key !== "boardAssignmentAccess" &&
       key !== "railwayWagonAccess" &&
-      key !== "collegiumInitiativeAccess" &&
+      !initiativeContourIds.some((contourId) => key === initiativeContours[contourId].positionAccessField) &&
       key !== "showOverviewVisitors",
   );
   const displayName = typeof input.displayName === "string" ? input.displayName.trim() : "";
@@ -13992,14 +14025,13 @@ function validateCreatePositionRequest(input: unknown, instance?: InstanceNaviga
       ? "view"
       : "none"
     : input.railwayWagonAccess;
-  const hasCollegiumInitiatives = navigationItems.includes(
-    collegiumInitiativesNavigationItem,
-  );
-  const collegiumInitiativeAccess = input.collegiumInitiativeAccess === undefined
-    ? hasCollegiumInitiatives
-      ? "view"
-      : "none"
-    : input.collegiumInitiativeAccess;
+  // Каждый контур инициатив: уровень его вкладки; без поля — просмотр при выбранной вкладке.
+  const initiativeAccesses = initiativeContourIds.map((contourId) => {
+    const contour = initiativeContours[contourId];
+    const hasTab = navigationItems.includes(contour.navigationItem);
+    const requested = input[contour.positionAccessField];
+    return { contour, hasTab, access: requested === undefined ? (hasTab ? "view" : "none") : requested };
+  });
   const showOverviewVisitors = input.showOverviewVisitors === undefined
     ? true
     : input.showOverviewVisitors;
@@ -14046,12 +14078,14 @@ function validateCreatePositionRequest(input: unknown, instance?: InstanceNaviga
       "Роль в разделе «ЖД Вагоны» не соответствует выбранным вкладкам.",
     );
   }
-  if (!isCollegiumInitiativeAccess(collegiumInitiativeAccess)) {
-    errors.push("Выберите поддерживаемый уровень доступа к инициативам Коллегии.");
-  } else if ((collegiumInitiativeAccess === "none") === hasCollegiumInitiatives) {
-    errors.push(
-      "Уровень доступа к инициативам Коллегии не соответствует выбранным вкладкам.",
-    );
+  for (const { contour, hasTab, access } of initiativeAccesses) {
+    if (!isCollegiumInitiativeAccess(access)) {
+      errors.push(`Выберите поддерживаемый уровень доступа к инициативам ${contour.terms.bodyGenitive}.`);
+    } else if ((access === "none") === hasTab) {
+      errors.push(
+        `Уровень доступа к инициативам ${contour.terms.bodyGenitive} не соответствует выбранным вкладкам.`,
+      );
+    }
   }
   if (typeof showOverviewVisitors !== "boolean") {
     errors.push("Проверьте настройку блока «Посетители» в Обзоре.");
@@ -14079,11 +14113,10 @@ function validateCreatePositionRequest(input: unknown, instance?: InstanceNaviga
         navigationItems,
         isAssignmentInboxAccess(assignmentInboxAccess) ? assignmentInboxAccess : "none",
         {
-          collegiumInitiativeAccess: isCollegiumInitiativeAccess(
-            collegiumInitiativeAccess,
-          )
-            ? collegiumInitiativeAccess
-            : "none",
+          ...(Object.fromEntries(initiativeAccesses.map(({ contour, access }) => [
+            contour.positionAccessField,
+            isCollegiumInitiativeAccess(access) ? access : "none",
+          ])) as InitiativePositionAccess),
           directorAssignmentAccess: isDirectorAssignmentAccess(directorAssignmentAccess)
             ? directorAssignmentAccess
             : "none",
@@ -15505,7 +15538,7 @@ async function handleAccessProfile(
     devSessions: Map<string, DevAccessSession>;
     authService: AuthSessionService | undefined;
     accounts?: AccountsRepository | undefined;
-    collegiumInitiatives?: CollegiumInitiativesService | undefined;
+    initiativeModules?: InitiativeModules | undefined;
   },
 ) {
   if (req.method !== "GET") {
@@ -15526,39 +15559,40 @@ async function handleAccessProfile(
       // The derived section of a temporary role does not appear where the module is absent.
       : applyInstanceProfile(
           dependencies.config.instance?.navigation,
-          await withCollegiumRoleNavigation(access.profile, dependencies.collegiumInitiatives),
+          await withInitiativeRoleNavigation(access.profile, dependencies.initiativeModules),
         ),
   });
 }
 
 /**
- * Держатель временной роли в инициативе Коллегии без вкладки видит раздел в
- * меню. Пункт добавляется только в ответ профиля и в проверку экрана аудита:
- * в `account_accesses` он не хранится и capability не даёт, права на каждую
- * инициативу проверяет сервис модуля.
+ * Держатель временной роли в инициативе контура без вкладки этого контура видит
+ * раздел в меню. Пункт добавляется только в ответ профиля и в проверку экрана
+ * аудита: в `account_accesses` он не хранится и capability не даёт, права на
+ * каждую инициативу проверяет сервис модуля. Контуры независимы: роль в
+ * инициативах Коллегии не открывает раздел Управленцев и наоборот.
  */
-async function withCollegiumRoleNavigation(
+async function withInitiativeRoleNavigation(
   profile: ServerUserProfile,
-  collegiumInitiatives: CollegiumInitiativesService | undefined,
+  initiativeModules: InitiativeModules | undefined,
 ): Promise<ServerUserProfile> {
-  if (
-    collegiumInitiatives === undefined ||
-    profile.activeAccess.navigationItems.includes(collegiumInitiativesNavigationItem)
-  ) {
-    return profile;
+  const added: AccountNavigationItem[] = [];
+  for (const contourId of initiativeContourIds) {
+    const { navigationItem } = initiativeContours[contourId];
+    const initiatives = initiativeModules?.[contourId]?.initiatives;
+    if (initiatives === undefined || profile.activeAccess.navigationItems.includes(navigationItem)) continue;
+    try {
+      if (await initiatives.hasAssignedInitiatives(profile)) added.push(navigationItem);
+    } catch {
+      // Сбой модуля не должен ломать загрузку профиля.
+      console.warn("collegium_initiatives.role_navigation_failed");
+    }
   }
-  try {
-    if (!(await collegiumInitiatives.hasAssignedInitiatives(profile))) return profile;
-  } catch {
-    // Сбой модуля не должен ломать загрузку профиля.
-    console.warn("collegium_initiatives.role_navigation_failed");
-    return profile;
-  }
+  if (added.length === 0) return profile;
   return {
     ...profile,
     activeAccess: {
       ...profile.activeAccess,
-      navigationItems: [...profile.activeAccess.navigationItems, collegiumInitiativesNavigationItem],
+      navigationItems: [...profile.activeAccess.navigationItems, ...added],
     },
   };
 }

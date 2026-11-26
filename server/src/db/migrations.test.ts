@@ -66,6 +66,7 @@ const migrationsAfterRefractoryWagonLifecycle = [
   "103_board_assignment_general_director",
   "104_refractory_wagon_fleet_info",
   "105_production_section_navigation_order",
+  "106_manager_initiatives",
 ] as const;
 
 test("laboratory migration creates results storage and the system position", async () => {
@@ -3614,3 +3615,76 @@ test("root authority migration preserves the previous identity once without chan
   await runMigrations(pool);
   assert.equal(statements.length, count);
 });
+
+test("manager initiatives migration creates the contour tables of the collegium module and seeds them from the instance (задача 153)", async () => {
+  const { initiativeTables } = await import("../repositories/initiativeTables.js");
+  const statements: string[] = [];
+  const migration = "106_manager_initiatives";
+  const pool = {
+    async query(sql: string, parameters?: unknown[]) {
+      return [sql.includes("select id from schema_migrations") && parameters?.[0] !== migration ? [{ id: parameters?.[0] }] : [], []];
+    },
+    async getConnection() { return {
+      async beginTransaction() {}, async commit() {}, async rollback() {}, release() {},
+      async query(sql: string) { statements.push(normalizeSql(sql)); return [[], []]; },
+    }; },
+  } as unknown as DatabasePool;
+  await runMigrations(pool);
+
+  // The repository map and the migration name the same twelve tables, in the same order of keys.
+  const managerTables = Object.values(initiativeTables.managers);
+  assert.equal(managerTables.length, 12);
+  assert.equal(new Set([...managerTables, ...Object.values(initiativeTables.collegium)]).size, 24);
+  const creates = statements.filter((statement) => statement.startsWith("create table if not exists "));
+  assert.deepEqual(creates.map((statement) => /^create table if not exists (\w+) \(/u.exec(statement)?.[1]).sort(), [...managerTables].sort());
+  // Nothing of the collegium contour is altered, dropped or deleted.
+  assert.doesNotMatch(statements.join("\n"), /(alter|drop|truncate|delete from|update) (table )?collegium_|insert (ignore )?into collegium_/u);
+
+  // Final structure of the collegium tables after migrations 090–097.
+  const ddl = (key: keyof typeof initiativeTables.managers) => creates.find((statement) => statement.startsWith(`create table if not exists ${initiativeTables.managers[key]} (`)) ?? "";
+  assert.match(ddl("initiatives"), /workflow longtext null check \(workflow is null or json_valid\(workflow\)\)/u);
+  assert.match(ddl("initiatives"), /created_at timestamp\(3\) not null default current_timestamp\(3\), updated_at timestamp\(3\) not null default current_timestamp\(3\)/u);
+  assert.match(ddl("reference"), /is_significant tinyint\(1\) not null default 0, unit varchar\(40\) not null default ''/u);
+  for (const key of ["revisions", "comments", "attachments", "meetings", "settings", "effectGroups"] as const) {
+    assert.match(ddl(key), /(created_at|updated_at) timestamp\(3\) not null default current_timestamp\(3\)/u, key);
+  }
+  // Index names are the contour's own: no index of the collegium module is reused.
+  assert.doesNotMatch(creates.join("\n"), /collegium/u);
+  assert.match(ddl("initiatives"), /unique key uniq_manager_initiative_number \(number\)/u);
+
+  // Tables the migrations 090–097 never altered are exact copies under the contour's names.
+  const original = await collectCollegiumDdl();
+  const rename = new Map(Object.entries(initiativeTables.collegium).map(([key, name]) => [name, initiativeTables.managers[key as keyof typeof initiativeTables.managers]]));
+  for (const key of ["numberSequences", "attachmentContents", "reminderDeliveries", "effectGroups", "effectGroupMembers"] as const) {
+    const source = original.get(initiativeTables.collegium[key]);
+    assert.ok(source, key);
+    const expected = source.replaceAll(initiativeTables.collegium[key], rename.get(initiativeTables.collegium[key])!)
+      .replaceAll("uniq_collegium_effect_member", "uniq_manager_initiative_effect_member");
+    assert.equal(ddl(key), expected, key);
+  }
+
+  // Starting reference values are the active values of this instance; the settings start unset.
+  const seed = statements.find((statement) => statement.startsWith("insert ignore into manager_initiative_reference"));
+  assert.match(seed ?? "", /select kind, code, label, sort_order, is_active, is_significant, unit from collegium_initiative_reference where is_active = 1/u);
+  assert.doesNotMatch(seed ?? "", /values/u);
+  const settings = statements.find((statement) => statement.startsWith("insert ignore into manager_initiative_settings"));
+  assert.match(settings ?? "", /values \(1, 1, '\{\}', '', utc_timestamp\(3\)\)/u);
+  assert.match(statements.at(-1) ?? "", /insert into schema_migrations/u);
+});
+
+/** `create table` statements of the collegium module as the original migrations declare them. */
+async function collectCollegiumDdl() {
+  const statements: string[] = [];
+  const pool = {
+    async query() { return [[], []]; },
+    async getConnection() { return {
+      async beginTransaction() {}, async commit() {}, async rollback() {}, release() {},
+      async query(sql: string) { statements.push(normalizeSql(sql)); return [[], []]; },
+    }; },
+  } as unknown as DatabasePool;
+  await runMigrations(pool);
+  return new Map(statements.flatMap((statement) => {
+    const match = /^create table if not exists (collegium_\w+) \(/u.exec(statement);
+    return match === null ? [] : [[match[1], statement] as const];
+  }));
+}

@@ -66,6 +66,11 @@ async function loadModule() {
   return sharedVite.ssrLoadModule("/src/CollegiumMeetings.tsx");
 }
 
+// The meetings view reads its contour and API from the section's provider.
+async function loadProvider() {
+  return (await sharedVite.ssrLoadModule("/src/CollegiumShared.tsx")).InitiativeContourProvider;
+}
+
 test.after(async () => {
   await sharedVite?.close();
 });
@@ -87,6 +92,7 @@ test("chair approves the protocol of a planned meeting from its card", async () 
 
   try {
     const { CollegiumMeetingsView } = await loadModule();
+    const InitiativeContourProvider = await loadProvider();
     globalThis.fetch = async (input, init = {}) => {
       const url = new URL(String(input), "http://127.0.0.1:5173/");
       if (url.pathname === "/api/collegium-meetings" && (init.method ?? "GET") === "GET") {
@@ -112,11 +118,11 @@ test("chair approves the protocol of a planned meeting from its card", async () 
     const container = dom.window.document.querySelector("#root");
     const root = createRoot(container);
     await React.act(async () => {
-      root.render(React.createElement(CollegiumMeetingsView, {
+      root.render(React.createElement(InitiativeContourProvider, { contourId: "collegium" }, React.createElement(CollegiumMeetingsView, {
         permissions: { canView: true, canParticipate: true, canManage: true, canApprove: true },
         onShowToast: () => {},
         onInitiativesChanged: () => { initiativesChanged += 1; },
-      }));
+      })));
     });
     await waitFor(React, () => container.querySelector(".collegium-meetings-table") !== null);
     await React.act(async () => findButtonByText(container, "КЗ-2026-01").click());

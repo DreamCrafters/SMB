@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { readInitiativeContour } from "../contracts/collegiumInitiatives.js";
 import type { DirectorAssignment } from "../contracts/directorAssignments.js";
+import { assertInitiativeContourSources } from "../domain/collegiumInitiative.js";
 import { collegiumReminderPollMs, listCollegiumReminders } from "../domain/collegiumReminders.js";
 import type { CollegiumInitiativesRepository } from "../repositories/collegiumInitiativesRepository.js";
 import type { NotificationSettingsRepository } from "../repositories/notificationSettingsRepository.js";
@@ -7,7 +9,8 @@ import type { NotificationSettingsRepository } from "../repositories/notificatio
 type SendReminder = (recipient: string, subject: string, text: string, signal: AbortSignal) => Promise<void>;
 
 /**
- * Фоновые напоминания и эскалации «Инициатив Коллегии». Каждый проход заново
+ * Фоновые напоминания и эскалации инициатив одного контура (контур задаёт
+ * репозиторий: `repository.contourId`). Каждый проход заново
  * читает инициативы, заседания, поручения, адресатов и каналы; доставка
  * захватывается в БД до отправки, поэтому перезапуск и несколько процессов не
  * дублируют сообщения. Включается флагом окружения (по умолчанию в production).
@@ -23,15 +26,18 @@ export function createCollegiumReminderRunner({
 }: {
   repository: Pick<
     CollegiumInitiativesRepository,
-    "list" | "listMeetings" | "listUserIdsWithCapability" | "claimReminder" | "completeReminder"
+    "contourId" | "list" | "listMeetings" | "listUserIdsWithCapability" | "claimReminder" | "completeReminder"
   >;
-  assignments: { listWithInitiativeLink: () => Promise<DirectorAssignment[]> };
+  assignments: { registryId?: string; listWithInitiativeLink: () => Promise<DirectorAssignment[]> };
   notificationSettings: Pick<NotificationSettingsRepository, "listDeliveryRecipients">;
   sendEmail?: SendReminder;
   sendMax?: SendReminder;
   now?: () => Date;
   onError?: () => void;
 }) {
+  const { contourId } = repository;
+  assertInitiativeContourSources(contourId, { assignments });
+  const { capabilities, notificationType } = readInitiativeContour(contourId);
   let running: Promise<void> | undefined;
   const controller = new AbortController();
 
@@ -43,11 +49,11 @@ export function createCollegiumReminderRunner({
       repository.listMeetings(),
       assignments.listWithInitiativeLink(),
     ]);
-    const reminders = listCollegiumReminders({ today, initiatives, meetings, assignments: linked });
+    const reminders = listCollegiumReminders({ contourId, today, initiatives, meetings, assignments: linked });
     if (reminders.length === 0) return;
-    const viewers = new Set(await repository.listUserIdsWithCapability("business.view_collegium_initiatives"));
+    const viewers = new Set(await repository.listUserIdsWithCapability(capabilities.view));
     const contacts = new Map<string, { email?: string; maxUserId?: string }>();
-    for (const recipient of await notificationSettings.listDeliveryRecipients("collegium_initiatives")) {
+    for (const recipient of await notificationSettings.listDeliveryRecipients(notificationType)) {
       const current = contacts.get(recipient.userId) ?? {};
       contacts.set(recipient.userId, {
         email: current.email ?? recipient.email,
@@ -56,7 +62,7 @@ export function createCollegiumReminderRunner({
     }
     const chairs = new Set<string>();
     if (reminders.some((reminder) => reminder.audienceCapability !== undefined)) {
-      for (const userId of await repository.listUserIdsWithCapability("business.approve_collegium_initiatives")) {
+      for (const userId of await repository.listUserIdsWithCapability(capabilities.chair)) {
         chairs.add(userId);
       }
     }

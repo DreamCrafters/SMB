@@ -1,9 +1,12 @@
 import {
   collegiumInitiativeAccessLevels,
-  collegiumInitiativesNavigationItem,
+  initiativeContourIds,
+  initiativeContours,
   isCollegiumInitiativeAccess,
-  resolveCollegiumInitiativeCapabilities,
+  readInitiativeContourByNavigationItem,
+  resolveInitiativeCapabilities,
   type CollegiumInitiativeAccess,
+  type InitiativePositionAccess,
 } from "../contracts/collegiumInitiatives.js";
 import { assignmentInboxNavigationItem, assignmentInboxSourceCapabilities, assignmentInboxSources, assignmentRegistries, directorAssignmentAccessLevels, isAssignmentInboxAccess, type AssignmentInboxAccess, type DirectorAssignmentAccess } from "../contracts/directorAssignments.js";
 import {
@@ -85,6 +88,7 @@ export const nonAdminNavigationItems: AccountNavigationItem[] = [
   "business.director_assignments",
   "business.collegium_assignments",
   "business.collegium_initiatives",
+  "business.manager_initiatives",
   "business.personnel",
   "business.warehouse_1c",
   "business.railway_wagons",
@@ -195,7 +199,8 @@ const capabilitiesByNavigationItem: Record<
   "business.director_assignments": ["business.view_director_assignments", "business.view_director_assignment_registry"],
   "business.collegium_assignments": ["business.view_collegium_assignments", "business.manage_collegium_assignments"],
   // The level inside the tab adds the higher initiative rights cumulatively.
-  "business.collegium_initiatives": ["business.view_collegium_initiatives"],
+  "business.collegium_initiatives": [initiativeContours.collegium.capabilities.view],
+  "business.manager_initiatives": [initiativeContours.managers.capabilities.view],
   "business.assignments": [],
   "business.personnel": ["business.manage_personnel"],
   "business.warehouse_1c": ["business.view_warehouse_1c"],
@@ -227,11 +232,11 @@ function resolveAssignmentInboxCapabilities(
 
 /**
  * Уровни вкладок, которые не выводятся из списка вкладок. Уровень инициатив
- * Коллегии обязателен: пропущенное значение молча понизило бы председателя до
+ * каждого контура (`collegiumInitiativeAccess`, `managerInitiativeAccess`)
+ * обязателен: пропущенное значение молча понизило бы председателя до
  * просмотра при любой правке должности.
  */
-export type PositionAccessLevels = {
-  collegiumInitiativeAccess: CollegiumInitiativeAccess;
+export type PositionAccessLevels = InitiativePositionAccess & {
   /**
    * Задача 146: обязателен по той же причине — пропуск в любой мутации должности
    * молча поднял бы просмотр реестра ГД до управления или снял бы управление.
@@ -250,13 +255,13 @@ export function resolveCapabilitiesForPosition(
   navigationItems: AccountNavigationItem[],
   assignmentInboxAccess: AssignmentInboxAccess,
   {
-    collegiumInitiativeAccess,
     directorAssignmentAccess,
     boardAssignmentAccess = getDefaultBoardAssignmentAccess(position),
     adminNavigationItems = [],
     showOverviewVisitors = true,
     canReviewRawMaterialWarehouse = false,
     railwayWagonAccess = "view",
+    ...initiativeAccess
   }: PositionAccessLevels,
 ) {
   const resolvedNavigationItems =
@@ -311,12 +316,13 @@ export function resolveCapabilitiesForPosition(
           (role) => railwayWagonRoleCapabilities[role] as AccountCapability,
         );
 
-  const collegiumInitiativeCapabilities: AccountCapability[] =
-    resolvedNavigationItems.includes(collegiumInitiativesNavigationItem)
-      ? resolveCollegiumInitiativeCapabilities(
-          collegiumInitiativeAccess === "none" ? "view" : collegiumInitiativeAccess,
-        )
-      : [];
+  // Вкладка без уровня (голая галочка) остаётся просмотром; у каждого контура свой набор.
+  const initiativeCapabilities: AccountCapability[] = initiativeContourIds.flatMap((contourId) => {
+    const contour = initiativeContours[contourId];
+    if (!resolvedNavigationItems.includes(contour.navigationItem)) return [];
+    const access = initiativeAccess[contour.positionAccessField];
+    return resolveInitiativeCapabilities(contourId, access === "none" ? "view" : access);
+  });
 
   return Array.from(new Set([
     ...capabilities,
@@ -326,7 +332,7 @@ export function resolveCapabilitiesForPosition(
     ...overviewVisitorsCapabilities,
     ...rawMaterialWarehouseCapabilities,
     ...railwayWagonCapabilities,
-    ...collegiumInitiativeCapabilities,
+    ...initiativeCapabilities,
   ]));
 }
 
@@ -356,6 +362,7 @@ export const navigationAccessLevelsByItem = {
   "business.director_assignments": directorAssignmentAccessLevels,
   "business.railway_wagons": railwayWagonAccessLevels,
   "business.collegium_initiatives": collegiumInitiativeAccessLevels,
+  "business.manager_initiatives": collegiumInitiativeAccessLevels,
 } as const satisfies Partial<
   Record<AccountNavigationItem, readonly string[]>
 >;
@@ -382,7 +389,7 @@ export function isNavigationAccessLevel(
     // Задача 131: the tab alone shows the registers the position controls; sources are optional.
     return isAssignmentInboxAccess(value);
   }
-  if (navigationItem === collegiumInitiativesNavigationItem) {
+  if (readInitiativeContourByNavigationItem(navigationItem) !== undefined) {
     return isCollegiumInitiativeAccess(value) && value !== "none";
   }
   return (
@@ -432,8 +439,9 @@ export function resolveMaximumCapabilitiesForNavigation(
     ])) as AccountCapability[];
   }
 
-  if (navigationItem === collegiumInitiativesNavigationItem) {
-    return resolveCollegiumInitiativeCapabilities("chair");
+  const maximumContour = readInitiativeContourByNavigationItem(navigationItem);
+  if (maximumContour !== undefined) {
+    return resolveInitiativeCapabilities(maximumContour.id, "chair");
   }
 
   if (navigationItem === "business.overview") {
@@ -484,8 +492,9 @@ export function resolveCapabilitiesForNavigationLevel(
     ]));
   }
 
-  if (navigationItem === collegiumInitiativesNavigationItem) {
-    return resolveCollegiumInitiativeCapabilities(level as CollegiumInitiativeAccess);
+  const levelContour = readInitiativeContourByNavigationItem(navigationItem);
+  if (levelContour !== undefined) {
+    return resolveInitiativeCapabilities(levelContour.id, level as CollegiumInitiativeAccess);
   }
 
   if (navigationItem === assignmentRegistries.director.navigationItem) {

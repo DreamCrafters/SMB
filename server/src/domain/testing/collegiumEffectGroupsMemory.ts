@@ -1,3 +1,4 @@
+import type { InitiativeContourId } from "../../contracts/collegiumInitiatives.js";
 import type {
   CollegiumEffectGroupMember,
   CollegiumEffectGroupRecord,
@@ -5,10 +6,11 @@ import type {
 } from "../../repositories/collegiumEffectGroupsRepository.js";
 
 /** Группы совместных эффектов в памяти, с уникальностью (инициатива, эффект). */
-export function createCollegiumEffectGroupsMemory() {
+export function createCollegiumEffectGroupsMemory(contourId: InitiativeContourId = "collegium") {
   const groups = new Map<string, CollegiumEffectGroupRecord>();
   const members = new Map<string, CollegiumEffectGroupMember[]>();
   const repository: CollegiumEffectGroupsRepository = {
+    contourId,
     async readGroup(id) {
       const group = groups.get(id);
       return group === undefined ? undefined : structuredClone(group);

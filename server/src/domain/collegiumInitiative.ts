@@ -6,6 +6,8 @@ import {
   collegiumRequestedDecisions,
   collegiumYesNoOptions,
   maxCollegiumInitiativeRisks,
+  readInitiativeContour,
+  type InitiativeContourId,
   type CollegiumInitiative,
   type CollegiumInitiativeCard,
   type CollegiumInitiativeCardInput,
@@ -99,18 +101,48 @@ const managerEditableStatuses: readonly CollegiumInitiativeStatus[] = [
   "needs_elaboration",
 ];
 
+/**
+ * Права профиля в контуре. Контур обязателен без значения по умолчанию: пропуск
+ * молча проверил бы права другого контура (задача 153).
+ */
 export function collegiumInitiativePermissions(
+  contourId: InitiativeContourId,
   profile: ServerUserProfile,
 ): CollegiumInitiativePermissions {
+  const { capabilities } = readInitiativeContour(contourId);
   return {
-    canView: hasProfileCapability(profile, "business.view_collegium_initiatives"),
-    canParticipate: hasProfileCapability(
-      profile,
-      "business.participate_collegium_initiatives",
-    ),
-    canManage: hasProfileCapability(profile, "business.manage_collegium_initiatives"),
-    canApprove: hasProfileCapability(profile, "business.approve_collegium_initiatives"),
+    canView: hasProfileCapability(profile, capabilities.view),
+    canParticipate: hasProfileCapability(profile, capabilities.participant),
+    canManage: hasProfileCapability(profile, capabilities.secretary),
+    canApprove: hasProfileCapability(profile, capabilities.chair),
   };
+}
+
+/**
+ * Настройки, группы эффектов и реестр поручений передаются сервису контура
+ * отдельно от репозитория. Источник другого контура смешал бы данные молча,
+ * поэтому несовпадение — ошибка сборки сервиса, а не рабочий режим.
+ */
+export function assertInitiativeContourSources(
+  contourId: InitiativeContourId,
+  sources: {
+    settings?: { contourId?: InitiativeContourId } | undefined;
+    effectGroups?: { contourId?: InitiativeContourId } | undefined;
+    assignments?: { registryId?: string } | undefined;
+  },
+) {
+  const contour = readInitiativeContour(contourId);
+  for (const source of [sources.settings, sources.effectGroups]) {
+    if (source?.contourId !== undefined && source.contourId !== contourId) {
+      throw new Error("Initiative contour sources do not match the repository contour.");
+    }
+  }
+  if (
+    sources.assignments?.registryId !== undefined &&
+    sources.assignments.registryId !== contour.assignmentRegistryId
+  ) {
+    throw new Error("Assignment registry does not belong to the initiative contour.");
+  }
 }
 
 export function collegiumAccountId(userId: string) {
@@ -128,7 +160,7 @@ export function isOwnCollegiumInitiative(
     initiative.card.ownerId === accountId;
 }
 
-/** Шесть ролей карточки, которые член Коллегии выдаёт на одну инициативу. */
+/** Шесть ролей карточки, которые участник контура (член органа) выдаёт на одну инициативу. */
 export function listCollegiumRoleHolderIds(initiative: CollegiumInitiative) {
   // Неполные снимки (старые фикстуры, частичные карточки) не должны ронять чтение.
   return [
@@ -158,10 +190,11 @@ export function isActiveCollegiumRoleHolder(
  * владелец и секретарь — в том числе после её отзыва.
  */
 export function resolveCollegiumInitiativeAccess(
+  contourId: InitiativeContourId,
   initiative: CollegiumInitiative,
   profile: ServerUserProfile,
 ) {
-  const global = collegiumInitiativePermissions(profile);
+  const global = collegiumInitiativePermissions(contourId, profile);
   const isRoleHolder = isActiveCollegiumRoleHolder(initiative, profile.userId);
   const permissions: CollegiumInitiativePermissions = {
     canView: global.canView || isRoleHolder,
@@ -178,16 +211,18 @@ export function resolveCollegiumInitiativeAccess(
 }
 
 export function canViewCollegiumInitiative(
+  contourId: InitiativeContourId,
   initiative: CollegiumInitiative,
   profile: ServerUserProfile,
 ) {
-  return resolveCollegiumInitiativeAccess(initiative, profile).visible;
+  return resolveCollegiumInitiativeAccess(contourId, initiative, profile).visible;
 }
 
+/** Права передаёт вызывающий: их считает контур запроса, а не значение по умолчанию. */
 export function canEditCollegiumInitiative(
   initiative: CollegiumInitiative,
   profile: ServerUserProfile,
-  permissions = collegiumInitiativePermissions(profile),
+  permissions: CollegiumInitiativePermissions,
 ) {
   if (permissions.canManage) {
     return managerEditableStatuses.includes(initiative.status);
@@ -199,10 +234,11 @@ export function canEditCollegiumInitiative(
 
 /**
  * Проверяет форму и приводит её к каноническому виду. Обязательность полей
- * для допуска к Коллегии проверяет отдельный фильтр; черновик требует только
+ * для допуска к рассмотрению проверяет отдельный фильтр; черновик требует только
  * наименование.
  */
 export function readCollegiumInitiativeCardInput(
+  contourId: InitiativeContourId,
   input: unknown,
   reference: CollegiumReference,
   /** Сохранённая карточка: её архивные значения справочников остаются допустимыми. */
@@ -336,7 +372,9 @@ export function readCollegiumInitiativeCardInput(
     requestedDecision !== "" &&
     !(collegiumRequestedDecisions as readonly string[]).includes(requestedDecision)
   ) {
-    throw new CollegiumInitiativeError("Выберите решение, которое требуется от Коллегии.");
+    throw new CollegiumInitiativeError(
+      `Выберите решение, которое требуется от ${readInitiativeContour(contourId).terms.bodyGenitive}.`,
+    );
   }
 
   const people = Object.fromEntries(

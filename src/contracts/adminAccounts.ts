@@ -68,6 +68,8 @@ export type AdminPositionSummary = {
   railwayWagonAccess: RailwayWagonAccess;
   assignmentInboxAccess: AssignmentInboxAccess;
   collegiumInitiativeAccess: CollegiumInitiativeAccess;
+  /** Задача 153: уровень вкладки второго контура инициатив (Управленцы). */
+  managerInitiativeAccess: CollegiumInitiativeAccess;
   showOverviewVisitors: boolean;
   isProtected: boolean;
   hasAdminRights: boolean;
@@ -92,6 +94,7 @@ export type SaveAdminPositionRequest = {
   boardAssignmentAccess: BoardAssignmentAccess;
   railwayWagonAccess: RailwayWagonAccess;
   collegiumInitiativeAccess: CollegiumInitiativeAccess;
+  managerInitiativeAccess: CollegiumInitiativeAccess;
   showOverviewVisitors: boolean;
 };
 export type SaveAdminPositionResponse = { position: AdminPositionSummary };

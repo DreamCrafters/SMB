@@ -2,6 +2,7 @@ import {
   nonAdminNavigationItems,
   resolveMaximumCapabilitiesForNavigation,
 } from "./accountAccessConfiguration.js";
+import { initiativeContourIds, initiativeContours } from "../contracts/collegiumInitiatives.js";
 import {
   isAccountNavigationItem,
   type AccountCapability,
@@ -136,7 +137,11 @@ const moduleApi: ReadonlyArray<{ prefixes: readonly string[]; sections: readonly
   // Delegations of a board assignment are read from the director registry as well.
   { prefixes: ["/api/board-assignment"], sections: ["business.board_assignments", "business.director_assignments", "business.assignments"] },
   { prefixes: ["/api/personnel"], sections: ["business.personnel"] },
-  { prefixes: ["/api/collegium-initiatives", "/api/collegium-meetings", "/api/collegium-settings", "/api/collegium-effect-groups"], sections: ["business.collegium_initiatives"] },
+  // Задача 153: каждый контур инициатив — свой раздел и свои пути.
+  ...initiativeContourIds.map((id) => ({
+    prefixes: Object.values(initiativeContours[id].apiPaths),
+    sections: [initiativeContours[id].navigationItem],
+  })),
   { prefixes: ["/api/business/overview"], sections: ["business.overview"] },
   { prefixes: ["/api/dispatcher/", "/api/admin/database/imports/"], sections: dispatcherSections },
   { prefixes: ["/api/laboratory/", "/api/refractory-", "/api/production-plans", "/api/production-brands"], sections: [...productionSections, ...dispatcherSections] },

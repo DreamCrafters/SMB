@@ -2795,3 +2795,63 @@ test("director registry level survives other position mutations and changes only
   await repository.setPositionNavigationAccess({ navigationItem: "business.director_assignments", positionIds: ["assistant"], enabled: true, accessLevel: "manage" }, actor);
   assert.ok(hasControl());
 });
+
+test("each initiative contour level survives other position mutations and changes only by its own tab (задача 153)", async () => {
+  // A position holding the collegium chair level and the managers secretary level.
+  let navigationItems = ["business.collegium_initiatives", "business.manager_initiatives", "business.settings"];
+  let capabilities = [
+    "business.view_collegium_initiatives", "business.participate_collegium_initiatives", "business.manage_collegium_initiatives", "business.approve_collegium_initiatives",
+    "business.view_manager_initiatives", "business.participate_manager_initiatives", "business.manage_manager_initiatives",
+    "business.manage_notification_settings",
+  ];
+  const positionRow = () => ({
+    id: "initiatives", display_name: "Инициативы", account_type: "business_owner",
+    navigation_items: JSON.stringify(navigationItems), capabilities: JSON.stringify(capabilities),
+    is_protected: 0, is_admin_protected: 0, admin_navigation_items: "[]",
+    can_review_raw_material_warehouse: 0, created_at: "2026-11-26T00:00:00.000Z", usage_count: 1,
+  });
+  const connection = {
+    async beginTransaction() {}, async commit() {}, async rollback() {}, release() {},
+    async query(sql: string, params?: unknown[]) {
+      const normalized = sql.replace(/\s+/g, " ").trim();
+      if (normalized.startsWith("select is_root_admin, status from app_users")) return [[{ is_root_admin: 1, status: "active" }], []];
+      if (normalized.startsWith("select positions.id, positions.display_name") || normalized.startsWith("select id, display_name, account_type")) return [[positionRow()], []];
+      if (normalized.startsWith("update account_positions set navigation_items")) {
+        navigationItems = JSON.parse(String(params?.[0]));
+        capabilities = JSON.parse(String(params?.[1]));
+      }
+      if (normalized.startsWith("update account_positions set admin_navigation_items")) {
+        navigationItems = JSON.parse(String(params?.[2]));
+        capabilities = JSON.parse(String(params?.[3]));
+      }
+      return [[], []];
+    },
+  };
+  const repository = createAccountsRepository({ async getConnection() { return connection; } } as unknown as DatabasePool);
+  const actor = { userId: "root-admin-user", isDevRootAdmin: false };
+  const levels = () => ({
+    collegium: capabilities.filter((capability) => capability.endsWith("_collegium_initiatives")).length,
+    managers: capabilities.filter((capability) => capability.endsWith("_manager_initiatives")).length,
+  });
+  assert.deepEqual(levels(), { collegium: 4, managers: 3 });
+
+  // Unrelated mutations demote neither contour.
+  await repository.setPositionNavigationAccess({ navigationItem: "business.settings", positionIds: ["initiatives"], enabled: false }, actor);
+  await repository.setPositionAdminNavigation({ id: "initiatives", adminNavigationItems: ["admin.accounts"] }, actor);
+  assert.deepEqual(levels(), { collegium: 4, managers: 3 });
+  // A bare checkbox keeps the stored level of its own contour and leaves the other one alone.
+  await repository.setPositionNavigationAccess({ navigationItem: "business.manager_initiatives", positionIds: ["initiatives"], enabled: true }, actor);
+  assert.deepEqual(levels(), { collegium: 4, managers: 3 });
+  // The chosen level changes only the contour of the tab.
+  await repository.setPositionNavigationAccess({ navigationItem: "business.manager_initiatives", positionIds: ["initiatives"], enabled: true, accessLevel: "view" }, actor);
+  assert.deepEqual(levels(), { collegium: 4, managers: 1 });
+  await repository.setPositionNavigationAccess({ navigationItem: "business.collegium_initiatives", positionIds: ["initiatives"], enabled: true, accessLevel: "participant" }, actor);
+  assert.deepEqual(levels(), { collegium: 2, managers: 1 });
+  await repository.setPositionNavigationAccess({ navigationItem: "business.manager_initiatives", positionIds: ["initiatives"], enabled: true, accessLevel: "chair" }, actor);
+  assert.deepEqual(levels(), { collegium: 2, managers: 4 });
+  // Switching a tab off drops only its contour; switching it on again starts from view.
+  await repository.setPositionNavigationAccess({ navigationItem: "business.manager_initiatives", positionIds: ["initiatives"], enabled: false }, actor);
+  assert.deepEqual(levels(), { collegium: 2, managers: 0 });
+  await repository.setPositionNavigationAccess({ navigationItem: "business.manager_initiatives", positionIds: ["initiatives"], enabled: true }, actor);
+  assert.deepEqual(levels(), { collegium: 2, managers: 1 });
+});

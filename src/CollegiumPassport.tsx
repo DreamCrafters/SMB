@@ -5,7 +5,6 @@ import {
   collegiumEconomicsOverrideFields,
   collegiumEconomicsOverrideLabels,
   collegiumPassportAmountFields,
-  collegiumPassportFieldLabels,
   collegiumPassportScenarioFields,
   collegiumPassportTextFields,
   maxCollegiumMilestones,
@@ -18,8 +17,7 @@ import {
   type CollegiumPlannedEffectInput,
   type CollegiumReference,
 } from "./contracts/collegiumInitiatives";
-import { CardSection, CardValue, FormSection, formatAmount, formatDate } from "./CollegiumShared";
-import { saveCollegiumPassport } from "./services/collegiumInitiatives";
+import { CardSection, CardValue, FormSection, formatAmount, formatDate, useInitiativeContour } from "./CollegiumShared";
 import { readShortUserMessage } from "./services/userFacingMessages";
 
 /** Сумма со знаком: сценарии, чистый эффект и NPV бывают отрицательными. */
@@ -66,6 +64,7 @@ export function PassportSection({ detail, onEdit }: {
   detail: CollegiumInitiativeDetailResponse;
   onEdit: () => void;
 }) {
+  const { labels } = useInitiativeContour();
   const passport = detail.initiative.card.passport;
   if (passport === undefined && detail.passportReasons.length === 0 && !detail.canEditPassport) return null;
   return (
@@ -104,16 +103,16 @@ export function PassportSection({ detail, onEdit }: {
       ) : (
         <dl className="collegium-card-grid">
           {collegiumPassportTextFields.map((field) => (
-            <CardValue key={field} label={collegiumPassportFieldLabels[field]} value={passport[field]} wide />
+            <CardValue key={field} label={labels.passportFields[field]} value={passport[field]} wide />
           ))}
           {collegiumPassportAmountFields.map((field) => (
-            <CardValue key={field} label={collegiumPassportFieldLabels[field]} value={formatAmount(passport[field], "")} />
+            <CardValue key={field} label={labels.passportFields[field]} value={formatAmount(passport[field], "")} />
           ))}
           {collegiumPassportScenarioFields.map((field) => (
-            <CardValue key={field} label={collegiumPassportFieldLabels[field]} value={formatSignedAmount(passport[field])} />
+            <CardValue key={field} label={labels.passportFields[field]} value={formatSignedAmount(passport[field])} />
           ))}
           <CardValue
-            label={collegiumPassportFieldLabels.schedule}
+            label={labels.passportFields.schedule}
             value={passport.schedule.map((row) =>
               `${row.month.split("-").reverse().join(".")}: затраты ${formatAmount(row.cost)}, эффект ${formatAmount(row.effect)}`).join("; ")}
             wide
@@ -127,7 +126,7 @@ export function PassportSection({ detail, onEdit }: {
             wide
           />
           <CardValue
-            label={collegiumPassportFieldLabels.milestones}
+            label={labels.passportFields.milestones}
             value={passport.milestones.map((item) => `${formatDate(item.date)} — ${item.text}`).join("; ")}
             wide
           />
@@ -187,6 +186,7 @@ export function PassportForm({ initiative, reference, onCancel, onSaved }: {
   onCancel: () => void;
   onSaved: (initiative: CollegiumInitiative) => void;
 }) {
+  const { api, labels } = useInitiativeContour();
   const [form, setForm] = useState(() => formFromPassport(initiative.card.passport));
   const [reason, setReason] = useState("");
   const [message, setMessage] = useState("");
@@ -204,7 +204,7 @@ export function PassportForm({ initiative, reference, onCancel, onSaved }: {
     setIsSaving(true);
     setMessage("");
     try {
-      const saved = await saveCollegiumPassport(initiative.id, {
+      const saved = await api.saveCollegiumPassport(initiative.id, {
         revision: initiative.revision,
         ...(reason.trim() === "" ? {} : { reason: reason.trim() }),
         passport: {
@@ -224,7 +224,7 @@ export function PassportForm({ initiative, reference, onCancel, onSaved }: {
 
   const input = (field: keyof PassportFormState & string, value: string, onChange: (value: string) => void, mode?: "decimal") => (
     <label className="collegium-field" key={field}>
-      <span>{(collegiumPassportFieldLabels as Record<string, string>)[field] ?? field}</span>
+      <span>{(labels.passportFields as Record<string, string>)[field] ?? field}</span>
       <input disabled={isSaving} inputMode={mode} value={value} onChange={(event) => onChange(event.currentTarget.value)} />
     </label>
   );
@@ -241,7 +241,7 @@ export function PassportForm({ initiative, reference, onCancel, onSaved }: {
       <FormSection title="Альтернативы и условия">
         {collegiumPassportTextFields.map((field) => (
           <label className="collegium-field collegium-field-wide" key={field}>
-            <span>{collegiumPassportFieldLabels[field]}</span>
+            <span>{labels.passportFields[field]}</span>
             <textarea
               disabled={isSaving}
               maxLength={4000}
@@ -261,7 +261,7 @@ export function PassportForm({ initiative, reference, onCancel, onSaved }: {
         {collegiumPassportScenarioFields.map((field) => input(field, form[field], (value) => set(field, value), "decimal"))}
       </FormSection>
 
-      <FormSection title={collegiumPassportFieldLabels.schedule}>
+      <FormSection title={labels.passportFields.schedule}>
         {form.schedule.map((row, index) => (
           <div className="collegium-schedule-row" key={index}>
             <label className="collegium-field">
@@ -313,7 +313,7 @@ export function PassportForm({ initiative, reference, onCancel, onSaved }: {
         </div>
       </FormSection>
 
-      <FormSection title={collegiumPassportFieldLabels.milestones}>
+      <FormSection title={labels.passportFields.milestones}>
         {form.milestones.map((item, index) => (
           <div className="collegium-schedule-row" key={index}>
             <label className="collegium-field">

@@ -1,6 +1,10 @@
 import {
   collegiumDecisionLabels,
   collegiumInitiativeRoleFields,
+  readInitiativeAssignmentRegistry,
+  readInitiativeContour,
+  type CollegiumInitiativeCapability,
+  type InitiativeContourId,
   type CollegiumInitiative,
   type CollegiumInitiativeCard,
   type CollegiumMeeting,
@@ -8,7 +12,7 @@ import {
 import { listCollegiumRoleHolderIds } from "./collegiumInitiative.js";
 
 /**
- * Описание уведомления модуля «Инициативы Коллегии». Сервисы кладут описания в
+ * Описание уведомления модуля инициатив (любого контура). Сервисы кладут описания в
  * исходящую очередь внутри транзакции, а отправляет их HTTP-слой после ответа:
  * письмо не должно уйти до commit и не должно держать блокировки.
  */
@@ -18,7 +22,7 @@ export type CollegiumNotification = {
   /** Явные адресаты (userId). */
   userIds: string[];
   /** Дополнительно — все пользователи с этой capability. */
-  audienceCapability?: "business.manage_collegium_initiatives" | "business.approve_collegium_initiatives";
+  audienceCapability?: CollegiumInitiativeCapability;
   /** Автор действия не получает уведомление о собственном действии. */
   actorUserId: string;
   /**
@@ -107,12 +111,16 @@ export function buildHiddenRoleNotifications(
 }
 
 /** Отправленные на оценку идеи ждут секретаря и председателя. */
-export function buildSubmittedNotification(initiative: CollegiumInitiative, actorUserId: string): CollegiumNotification {
+export function buildSubmittedNotification(
+  contourId: InitiativeContourId,
+  initiative: CollegiumInitiative,
+  actorUserId: string,
+): CollegiumNotification {
   return {
     subject: `${initiative.number}: новая инициатива на оценке`,
     lines: [head(initiative), "Инициатива отправлена на предварительную оценку."],
     userIds: [],
-    audienceCapability: "business.manage_collegium_initiatives",
+    audienceCapability: readInitiativeContour(contourId).capabilities.secretary,
     actorUserId,
   };
 }
@@ -138,6 +146,7 @@ export function buildReworkNotification(initiative: CollegiumInitiative, actorUs
 }
 
 export function buildAgendaNotification(
+  contourId: InitiativeContourId,
   initiative: CollegiumInitiative,
   meeting: CollegiumMeeting,
   speakerId: string,
@@ -147,7 +156,7 @@ export function buildAgendaNotification(
     subject: `${initiative.number}: включена в повестку ${meeting.number}`,
     lines: [
       head(initiative),
-      `Включена в повестку заседания Коллегии ${meeting.number} ${formatDate(meeting.meetingDate)} в ${meeting.meetingTime}.`,
+      `Включена в повестку заседания ${readInitiativeContour(contourId).terms.bodyGenitive} ${meeting.number} ${formatDate(meeting.meetingDate)} в ${meeting.meetingTime}.`,
     ],
     userIds: userIds(initiative.card.initiatorId, initiative.card.ownerId, speakerId),
     actorUserId,
@@ -156,7 +165,11 @@ export function buildAgendaNotification(
 }
 
 /** Одно сводное сообщение на получателя по утверждённому протоколу. */
-export function buildProtocolNotifications(meeting: CollegiumMeeting, actorUserId: string): CollegiumNotification[] {
+export function buildProtocolNotifications(
+  contourId: InitiativeContourId,
+  meeting: CollegiumMeeting,
+  actorUserId: string,
+): CollegiumNotification[] {
   const items = meeting.items.filter((item) => item.removedAt === undefined && item.decision !== undefined);
   const lines = items.map((item) =>
     `${item.order}. ${item.initiativeNumber} «${item.snapshot.card.title}»: ${collegiumDecisionLabels[item.decision!.decision]}`);
@@ -171,7 +184,7 @@ export function buildProtocolNotifications(meeting: CollegiumMeeting, actorUserI
     ]),
   );
   return recipients.map((userId) => ({
-    subject: `Утверждён протокол заседания Коллегии ${meeting.number}`,
+    subject: `Утверждён протокол заседания ${readInitiativeContour(contourId).terms.bodyGenitive} ${meeting.number}`,
     lines: [`Протокол № ${meeting.number} от ${formatDate(meeting.meetingDate)} утверждён.`, "Решения:", ...lines],
     userIds: [userId],
     actorUserId,
@@ -179,13 +192,14 @@ export function buildProtocolNotifications(meeting: CollegiumMeeting, actorUserI
 }
 
 export function buildAssignmentCreatedNotification(
+  contourId: InitiativeContourId,
   initiative: CollegiumInitiative,
   assignmentNumber: string,
   actorUserId: string,
 ): CollegiumNotification {
   return {
     subject: `${initiative.number}: создано поручение ${assignmentNumber}`,
-    lines: [head(initiative), `По инициативе создано поручение Коллегии ${assignmentNumber}.`],
+    lines: [head(initiative), `По инициативе создано поручение ${readInitiativeAssignmentRegistry(contourId).ownerGenitive} ${assignmentNumber}.`],
     userIds: userIds(initiative.card.initiatorId, initiative.card.ownerId, initiative.card.executorId),
     actorUserId,
     roleHolderUserIds: roleHolderUserIds(initiative),

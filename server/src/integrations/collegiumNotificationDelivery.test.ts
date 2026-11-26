@@ -7,6 +7,7 @@ test("collegium notifications reach only viewers with enabled channels, one addr
   const max: Array<{ to: readonly string[]; text: string }> = [];
   const errors: string[] = [];
   await deliverCollegiumNotifications({
+    contourId: "collegium",
     notifications: [
       { subject: "И-1: возвращена", lines: ["Текст"], userIds: ["author", "owner", "outsider", "silent"], actorUserId: "author" },
       { subject: "И-1: на оценке", lines: ["Оценка"], userIds: [], audienceCapability: "business.manage_collegium_initiatives", actorUserId: "author" },
@@ -54,6 +55,7 @@ test("collegium notifications reach only viewers with enabled channels, one addr
 test("a role holder without the tab still gets messages about the own initiative", async () => {
   const emails: string[] = [];
   await deliverCollegiumNotifications({
+    contourId: "collegium",
     notifications: [
       // Explicit addressee holding a temporary role: the tab is not needed.
       { subject: "И-1: вы назначены", lines: ["Роль"], userIds: ["worker"], roleHolderUserIds: ["worker"], actorUserId: "member" },

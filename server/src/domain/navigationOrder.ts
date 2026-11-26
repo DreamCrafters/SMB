@@ -19,6 +19,7 @@ export const defaultNavigationOrder: AccountNavigationItem[] = [
   "business.board_assignments",
   "business.collegium_assignments",
   "business.collegium_initiatives",
+  "business.manager_initiatives",
   "business.warehouse_1c",
   "business.railway_wagons",
   "business.settings",
@@ -146,8 +147,19 @@ export function reconcileNavigationOrder(value: unknown) {
     return [item];
   });
 
-  return [
-    ...knownStoredItems,
-    ...defaultNavigationOrder.filter((item) => !seen.has(item)),
-  ];
+  // Новый пункт каталога встаёт за ближайшим предшественником из порядка по умолчанию,
+  // уже стоящим в последовательности, а не в конец меню; первый пункт каталога,
+  // у которого предшественника нет, — в начало.
+  const order = [...knownStoredItems];
+  defaultNavigationOrder.forEach((item, index) => {
+    if (seen.has(item)) return;
+    const predecessorPosition = defaultNavigationOrder
+      .slice(0, index)
+      .reverse()
+      .map((candidate) => order.indexOf(candidate))
+      .find((position) => position >= 0);
+    order.splice(predecessorPosition === undefined ? 0 : predecessorPosition + 1, 0, item);
+  });
+
+  return order;
 }

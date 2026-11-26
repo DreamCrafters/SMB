@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  resolveCollegiumInitiativeCapabilities,
+  resolveInitiativeCapabilities,
   type CollegiumInitiative,
   type CollegiumInitiativeAccess,
   type CollegiumInitiativeCard,
@@ -24,11 +24,11 @@ import {
 } from "./collegiumPassport.js";
 
 function emptyPassport(overrides: Partial<CollegiumPassport> = {}): CollegiumPassport {
-  return readCollegiumPassportInput({ ...overrides });
+  return readCollegiumPassportInput("collegium", { ...overrides });
 }
 
 test("passport input is validated, canonical and sorted", () => {
-  const passport = readCollegiumPassportInput({
+  const passport = readCollegiumPassportInput("collegium", {
     alternatives: "  Ничего не делать ",
     marginalIncomeForecast: "1 200 000",
     scenarioConservative: "−50 000,5",
@@ -48,7 +48,7 @@ test("passport input is validated, canonical and sorted", () => {
   assert.deepEqual(passport.overrides, { paybackMonths: { value: "18.5", explanation: "С учётом сезонности" } });
 
   const rejects = (input: Record<string, unknown>, pattern: RegExp) =>
-    assert.throws(() => readCollegiumPassportInput(input), pattern);
+    assert.throws(() => readCollegiumPassportInput("collegium", input), pattern);
   rejects({ secret: "x" }, /неизвестные/u);
   rejects({ capex: "-1" }, /CAPEX/u);
   rejects({ alternatives: "x".repeat(4001) }, /4000/u);
@@ -67,7 +67,7 @@ function profile(userId: string, level: CollegiumInitiativeAccess): ServerUserPr
     activeAccess: {
       accountId: `access-${userId}`, accountType: "business_owner", position: "collegium",
       positionDisplayName: "Коллегия", displayName: userId, scope: { kind: "organization" },
-      capabilities: resolveCollegiumInitiativeCapabilities(level),
+      capabilities: resolveInitiativeCapabilities("collegium", level),
       navigationItems: ["business.collegium_initiatives"], issuedAt: "2026-10-05T00:00:00.000Z",
     },
     receivedAt: "2026-10-05T00:00:00.000Z",
@@ -90,7 +90,7 @@ function initiative(status: CollegiumInitiative["status"], card: Partial<Collegi
 
 test("after the Collegium decision only the owner and the secretary edit the passport", () => {
   const can = (status: CollegiumInitiative["status"], who: ServerUserProfile) =>
-    canEditCollegiumPassport(initiative(status), who, collegiumInitiativePermissions(who));
+    canEditCollegiumPassport(initiative(status), who, collegiumInitiativePermissions("collegium", who));
   const owner = profile("owner", "participant");
   assert.equal(can("approved_pilot", owner), true);
   assert.equal(can("board_referral", profile("secretary", "secretary")), true);
@@ -138,7 +138,7 @@ test("passport gaps follow the reasons", () => {
   const gaps = (subject: CollegiumInitiative, rate = "") => {
     const settings = { ...unsetCollegiumSettings, discountRatePercent: rate };
     const reasons = listCollegiumPassportReasons(subject, settings, reference);
-    return listCollegiumPassportGaps(subject, reasons, calculateCollegiumEconomics(subject.card, rate).economics);
+    return listCollegiumPassportGaps("collegium", subject, reasons, calculateCollegiumEconomics(subject.card, rate).economics);
   };
   assert.deepEqual(gaps(initiative("ready")), []);
   assert.deepEqual(gaps(initiative("ready", { capexAmount: "1000.00", plannedStart: "2026-01-01", plannedResult: "2027-06-01" })), [
@@ -186,33 +186,33 @@ function effect(overrides: Record<string, unknown> = {}) {
 test("planned effects get server ids, labels and keep their identity", () => {
   let counter = 0;
   const newId = () => `effect-${(counter += 1)}`;
-  const first = readCollegiumPassportInput({ effects: [effect(), effect({ siteCode: "" })] }, { reference: effectReference, newId });
+  const first = readCollegiumPassportInput("collegium", { effects: [effect(), effect({ siteCode: "" })] }, { reference: effectReference, newId });
   assert.deepEqual(first.effects.map(({ id }) => id), ["effect-1", "effect-2"]);
   assert.deepEqual(
     [first.effects[0].kpiLabel, first.effects[0].kpiUnit, first.effects[0].siteLabel, first.effects[0].annualAmount],
     ["Потери при выпуске", "%", "Печь 2", "1200000.00"],
   );
   // A saved id is kept; an unknown one is a stale form.
-  const second = readCollegiumPassportInput({ effects: [effect({ id: "effect-2", annualAmount: "5" })] }, { reference: effectReference, previous: first, newId });
+  const second = readCollegiumPassportInput("collegium", { effects: [effect({ id: "effect-2", annualAmount: "5" })] }, { reference: effectReference, previous: first, newId });
   assert.deepEqual(second.effects.map(({ id, annualAmount }) => [id, annualAmount]), [["effect-2", "5.00"]]);
   assert.throws(
-    () => readCollegiumPassportInput({ effects: [effect({ id: "forged" })] }, { reference: effectReference, previous: first }),
+    () => readCollegiumPassportInput("collegium", { effects: [effect({ id: "forged" })] }, { reference: effectReference, previous: first }),
     /не найден/u,
   );
   const rejects = (row: Record<string, unknown>, pattern: RegExp) =>
-    assert.throws(() => readCollegiumPassportInput({ effects: [effect(row)] }, { reference: effectReference }), pattern);
+    assert.throws(() => readCollegiumPassportInput("collegium", { effects: [effect(row)] }, { reference: effectReference }), pattern);
   rejects({ baselinePeriod: "" }, /базовую линию/u);
   rejects({ kpiCode: "space" }, /KPI/u);
   rejects({ effectTypeCode: "old" }, /вид эффекта/u);
   rejects({ measurementEnd: "2026-10-01" }, /период измерения/u);
   rejects({ confirmationPeriod: "year" }, /период подтверждения/u);
   rejects({ extra: "x" }, /плановый эффект 1/u);
-  assert.throws(() => readCollegiumPassportInput({ effects: Array.from({ length: 11 }, () => effect()) }, { reference: effectReference }), /10/u);
+  assert.throws(() => readCollegiumPassportInput("collegium", { effects: Array.from({ length: 11 }, () => effect()) }, { reference: effectReference }), /10/u);
 });
 
 test("effects without a description fall back to the express card effect", () => {
   assert.deepEqual(listCollegiumPlannedEffects(initiative("in_progress")), [{ id: "main", label: "Эффект экспресс-карты" }]);
-  const passport = readCollegiumPassportInput({ effects: [effect()] }, { reference: effectReference, newId: () => "e-1" });
+  const passport = readCollegiumPassportInput("collegium", { effects: [effect()] }, { reference: effectReference, newId: () => "e-1" });
   assert.deepEqual(listCollegiumPlannedEffects(initiative("in_progress", { passport })), [
     { id: "e-1", label: "Экономия затрат, Потери при выпуске, Печь 2" },
   ]);
@@ -222,7 +222,7 @@ test("a duplicate is the same type, direction, KPI and site over an overlapping 
   const withEffects = (id: string, status: CollegiumInitiative["status"], rows: Array<Record<string, unknown>>) => ({
     ...initiative(status, {
       title: `Инициатива ${id}`,
-      passport: readCollegiumPassportInput({ effects: rows }, { reference: effectReference, newId: () => `${id}-effect` }),
+      passport: readCollegiumPassportInput("collegium", { effects: rows }, { reference: effectReference, newId: () => `${id}-effect` }),
     }),
     id,
     number: `И-2026-${id}`,

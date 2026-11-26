@@ -11,6 +11,7 @@ import {
   type AuditTargetType,
 } from "../contracts/audit.js";
 import { readSectionNavigationItems } from "../contracts/directorAssignments.js";
+import { initiativeContourIds, initiativeContours } from "../contracts/collegiumInitiatives.js";
 
 export {
   auditEventActions,
@@ -74,7 +75,10 @@ const navigationScreens: readonly AuditScreen[] = [
   { id: "business.personnel", title: "Сотрудники" },
   { id: "business.board_assignments", title: "Поручения Совета директоров" },
   { id: "business.collegium_assignments", title: "Поручения Коллегии" },
-  { id: "business.collegium_initiatives", title: "Инициативы Коллегии" },
+  ...initiativeContourIds.map((id) => ({
+    id: initiativeContours[id].navigationItem,
+    title: initiativeContours[id].title,
+  })),
   { id: "business.warehouse_1c", title: "Склад 1С" },
   { id: "business.railway_wagons", title: "ЖД Вагоны" },
   { id: "business.user_actions", title: "Действия пользователей" },

@@ -10055,6 +10055,12 @@ p {
   color: #ffffff;
 }
 
+/* Задача 153: переключатель контуров над заголовком раздела инициатив. */
+.collegium-contour-tabs {
+  margin-top: 0;
+  margin-bottom: var(--density-2);
+}
+
 .assignments-section {
   display: grid;
   gap: var(--density-3);

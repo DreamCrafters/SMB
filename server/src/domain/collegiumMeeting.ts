@@ -4,6 +4,8 @@ import {
   collegiumMeetingDecisionsRequiringComment,
   collegiumMeetingFormatLabels,
   collegiumMeetingFormats,
+  readInitiativeContour,
+  type InitiativeContourId,
   type CollegiumItemDecision,
   type CollegiumMeeting,
   type CollegiumMeetingDecision,
@@ -86,7 +88,11 @@ export function readCollegiumAgendaItemRequest(input: unknown) {
 }
 
 /** Проект решения вопроса; инициатива меняется только при утверждении протокола. */
-export function readCollegiumItemDecision(input: unknown, today: string): CollegiumItemDecision {
+export function readCollegiumItemDecision(
+  contourId: InitiativeContourId,
+  input: unknown,
+  today: string,
+): CollegiumItemDecision {
   const record = readRecord(input, "Передайте решение.");
   rejectUnknown(record, [
     "decision",
@@ -98,7 +104,7 @@ export function readCollegiumItemDecision(input: unknown, today: string): Colleg
     "rework",
   ]);
   if (!(collegiumMeetingDecisions as readonly unknown[]).includes(record.decision)) {
-    throw new CollegiumInitiativeError("Выберите решение Коллегии.");
+    throw new CollegiumInitiativeError(`Выберите решение ${readInitiativeContour(contourId).terms.bodyGenitive}.`);
   }
   const decision = record.decision as CollegiumMeetingDecision;
   const comment = readCollegiumOptionalText(record.comment, 2000, "Комментарий к решению");
@@ -152,6 +158,7 @@ export function readCollegiumMeetingRevision(input: unknown) {
  * отредактировать текст, но решения применяются из вопросов повестки.
  */
 export function buildCollegiumProtocolDraft(
+  contourId: InitiativeContourId,
   meeting: CollegiumMeeting,
   name: (accountId: string) => string,
 ) {
@@ -159,7 +166,7 @@ export function buildCollegiumProtocolDraft(
     ids.length === 0 ? "—" : ids.map((id) => name(id) || "учётная запись недоступна").join(", ");
   const items = meeting.items.filter((item) => item.removedAt === undefined);
   const lines = [
-    `ПРОТОКОЛ заседания Коллегии № ${meeting.number}`,
+    `ПРОТОКОЛ заседания ${readInitiativeContour(contourId).terms.bodyGenitive} № ${meeting.number}`,
     "",
     `Дата и время: ${formatDate(meeting.meetingDate)} ${meeting.meetingTime}`,
     `Формат: ${collegiumMeetingFormatLabels[meeting.format]}${meeting.location === "" ? "" : `, ${meeting.location}`}`,

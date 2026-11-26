@@ -46,6 +46,24 @@ test("stored navigation order keeps known positions and appends new catalog item
   );
 });
 
+test("new catalog items take their place after the nearest stored predecessor", () => {
+  const [first, second, third, fourth] = defaultNavigationOrder;
+  const tail = defaultNavigationOrder.slice(4);
+
+  // A user order is kept; each missing item follows its default-order neighbour, not the menu end.
+  assert.deepEqual(
+    reconcileNavigationOrder([...tail, fourth, first]),
+    [...tail, fourth, first, second, third],
+  );
+  // The first catalog item has no predecessor and opens the menu.
+  assert.deepEqual(
+    reconcileNavigationOrder([second, ...tail]),
+    [first, second, third, fourth, ...tail],
+  );
+  assert.deepEqual(reconcileNavigationOrder([]), defaultNavigationOrder);
+  assert.deepEqual(reconcileNavigationOrder("broken"), defaultNavigationOrder);
+});
+
 test("navigation settings normalize renamed sections and drop the empty ones", () => {
   const result = validateNavigationSettings({
     navigationOrder: [...defaultNavigationOrder],

@@ -5140,6 +5140,153 @@ const migrations: Migration[] = [
       `,
     ],
   },
+  {
+    /**
+     * Задача 153: второй контур «Инициатив Управленцев» — те же таблицы, что у
+     * Коллегии (090–097), в итоговом виде и со своими именами; данные и номера
+     * контуров не смешиваются. Стартовые справочники — копия действующих
+     * значений этого экземпляра (значения НМОУ в миграцию не вшиваются), настройки
+     * — «не задано». Таблицы Коллегии не меняются. Вкладку и уровни должностям
+     * выдаёт администратор.
+     */
+    id: "106_manager_initiatives",
+    statements: [
+      `create table if not exists manager_initiatives (
+        sequence_id bigint unsigned not null auto_increment primary key,
+        id varchar(100) not null,
+        number varchar(40) not null,
+        status varchar(40) not null,
+        revision int unsigned not null,
+        created_by_user_id varchar(100) not null,
+        payload longtext not null check (json_valid(payload)),
+        created_at timestamp(3) not null default current_timestamp(3),
+        updated_at timestamp(3) not null default current_timestamp(3),
+        workflow longtext null check (workflow is null or json_valid(workflow)),
+        unique key uniq_manager_initiative_id (id),
+        unique key uniq_manager_initiative_number (number),
+        key idx_manager_initiative_status (status)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `create table if not exists manager_initiative_revisions (
+        sequence_id bigint unsigned not null auto_increment primary key,
+        id varchar(100) not null,
+        initiative_id varchar(100) not null,
+        revision int unsigned not null,
+        payload longtext not null check (json_valid(payload)),
+        created_at timestamp(3) not null default current_timestamp(3),
+        unique key uniq_manager_initiative_revision_id (id),
+        unique key uniq_manager_initiative_revision (initiative_id, revision)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `create table if not exists manager_initiative_number_sequences (
+        kind varchar(20) not null,
+        year smallint unsigned not null,
+        last_value int unsigned not null,
+        primary key (kind, year)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `create table if not exists manager_initiative_reference (
+        kind varchar(20) not null,
+        code varchar(60) not null,
+        label varchar(160) not null,
+        sort_order int unsigned not null,
+        is_active tinyint(1) not null default 1,
+        is_significant tinyint(1) not null default 0,
+        unit varchar(40) not null default '',
+        primary key (kind, code)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `create table if not exists manager_initiative_comments (
+        sequence_id bigint unsigned not null auto_increment primary key,
+        id varchar(100) not null,
+        initiative_id varchar(100) not null,
+        kind varchar(20) not null,
+        text text not null,
+        author_user_id varchar(100) not null,
+        author_display_name varchar(255) not null,
+        created_at timestamp(3) not null default current_timestamp(3),
+        resolved_at timestamp(3) null,
+        resolved_by_display_name varchar(255) null,
+        unique key uniq_manager_initiative_comment_id (id),
+        key idx_manager_initiative_comment_initiative (initiative_id, sequence_id)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `create table if not exists manager_initiative_attachments (
+        sequence_id bigint unsigned not null auto_increment primary key,
+        id varchar(100) not null,
+        owner_type varchar(20) not null,
+        owner_id varchar(100) not null,
+        kind varchar(10) not null,
+        label varchar(255) not null,
+        file_name varchar(255) null,
+        file_type varchar(10) null,
+        size_bytes int unsigned null,
+        url varchar(2000) null,
+        created_by_user_id varchar(100) not null,
+        created_by_display_name varchar(255) not null,
+        created_at timestamp(3) not null default current_timestamp(3),
+        deleted_at timestamp(3) null,
+        deleted_by_display_name varchar(255) null,
+        unique key uniq_manager_initiative_attachment_id (id),
+        key idx_manager_initiative_attachment_owner (owner_type, owner_id, sequence_id)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `create table if not exists manager_initiative_attachment_contents (
+        attachment_id varchar(100) not null primary key,
+        content mediumblob not null
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `create table if not exists manager_initiative_meetings (
+        sequence_id bigint unsigned not null auto_increment primary key,
+        id varchar(100) not null,
+        number varchar(40) not null,
+        status varchar(20) not null,
+        revision int unsigned not null,
+        meeting_date date not null,
+        payload longtext not null check (json_valid(payload)),
+        created_at timestamp(3) not null default current_timestamp(3),
+        updated_at timestamp(3) not null default current_timestamp(3),
+        unique key uniq_manager_initiative_meeting_id (id),
+        unique key uniq_manager_initiative_meeting_number (number),
+        key idx_manager_initiative_meeting_date (meeting_date)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `create table if not exists manager_initiative_reminder_deliveries (
+        kind varchar(20) not null,
+        subject_id varchar(100) not null,
+        cycle_key varchar(100) not null,
+        target_date date not null,
+        offset_days smallint not null,
+        user_id varchar(100) not null,
+        channel varchar(10) not null,
+        claim_token varchar(36) null,
+        lease_until timestamp(3) null,
+        attempts tinyint unsigned not null default 0,
+        delivered_at timestamp(3) null,
+        primary key (kind, subject_id, cycle_key, target_date, offset_days, user_id, channel)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `create table if not exists manager_initiative_settings (
+        id tinyint unsigned not null primary key,
+        revision int unsigned not null,
+        payload longtext not null check (json_valid(payload)),
+        updated_by_display_name varchar(255) not null,
+        updated_at timestamp(3) not null default current_timestamp(3)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `create table if not exists manager_initiative_effect_groups (
+        id varchar(36) not null primary key,
+        revision int unsigned not null,
+        fact longtext null check (fact is null or json_valid(fact)),
+        updated_by_display_name varchar(255) not null,
+        updated_at timestamp(3) not null default current_timestamp(3)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `create table if not exists manager_initiative_effect_group_members (
+        group_id varchar(36) not null,
+        initiative_id varchar(100) not null,
+        effect_id varchar(100) not null,
+        share_bp smallint unsigned not null,
+        primary key (group_id, initiative_id, effect_id),
+        unique key uniq_manager_initiative_effect_member (initiative_id, effect_id)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `insert ignore into manager_initiative_reference
+        (kind, code, label, sort_order, is_active, is_significant, unit)
+        select kind, code, label, sort_order, is_active, is_significant, unit
+        from collegium_initiative_reference where is_active = 1;`,
+      `insert ignore into manager_initiative_settings (id, revision, payload, updated_by_display_name, updated_at)
+        values (1, 1, '{}', '', utc_timestamp(3));`,
+    ],
+  },
 ];
 
 function removePositionJsonValue(

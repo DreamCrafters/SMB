@@ -4,11 +4,12 @@ import {
   collegiumAttachmentLimits,
   collegiumCommentKinds,
   collegiumInitiativeActionLabels,
-  collegiumInitiativeFieldLabels,
   collegiumAssignableRoleLabels,
   collegiumAssignableRoles,
   collegiumInitiativeRoleFields,
-  collegiumInitiativeStatusLabels,
+  initiativeContourLabels,
+  readInitiativeAssignmentRegistry,
+  readInitiativeContour,
   type CollegiumAssignableRole,
   type CollegiumAttachment,
   type CollegiumAttentionItem,
@@ -36,6 +37,8 @@ import {
   type CollegiumInitiativePermissions,
   type CollegiumLinkedAssignment,
   type CollegiumPerson,
+  type InitiativeContour,
+  type InitiativeContourId,
 } from "../contracts/collegiumInitiatives.js";
 import {
   isResultReporter,
@@ -98,9 +101,11 @@ import type {
 } from "../repositories/collegiumEffectGroupsRepository.js";
 import type { CollegiumInitiativesRepository } from "../repositories/collegiumInitiativesRepository.js";
 import { hasProfileCapability, type ServerUserProfile } from "./auth.js";
+import type { AuditEventAction } from "../contracts/audit.js";
 import type { DirectorAssignment } from "../contracts/directorAssignments.js";
 import { DirectorAssignmentError } from "./directorAssignment.js";
 import {
+  assertInitiativeContourSources,
   canEditCollegiumInitiative,
   canViewCollegiumInitiative,
   collegiumAccountId,
@@ -115,12 +120,17 @@ import {
   readCollegiumOptionalText,
 } from "./collegiumInitiative.js";
 
+/** Коды журнала действий контура: префикс контура плюс операция. */
+type InitiativeAuditAction = Extract<AuditEventAction, `${InitiativeContour["auditPrefixes"]["initiative"]}.${string}`>;
+
 const maxReasonLength = 500;
 const maxCommentLength = 2000;
 const maxDiscussionCommentLength = 4000;
 
-/** Поручения реестра Коллегии, созданные из инициативы (порт к реестру). */
+/** Поручения реестра контура, созданные из инициативы (порт к реестру). */
 export type CollegiumLinkedAssignmentsSource = {
+  /** Реестр источника; сервис отклоняет реестр чужого контура. */
+  registryId?: string;
   listBySourceInitiative: (initiativeId: string) => Promise<DirectorAssignment[]>;
   listWithInitiativeLink: () => Promise<DirectorAssignment[]>;
 };
@@ -227,6 +237,7 @@ function readControlBody(body: unknown, keys: readonly string[]) {
 
 /** Уведомления о смене статуса (ТЗ 12.1); отправляет их HTTP-слой после ответа. */
 function buildActionNotifications(
+  contourId: InitiativeContourId,
   before: CollegiumInitiative,
   after: CollegiumInitiative,
   action: CollegiumInitiativeAction,
@@ -235,7 +246,7 @@ function buildActionNotifications(
   switch (action) {
     case "submit_for_review":
       return [
-        buildSubmittedNotification(after, actorUserId),
+        buildSubmittedNotification(contourId, after, actorUserId),
         ...(before.workflow.submittedAt === undefined ? buildHiddenRoleNotifications(after, actorUserId) : []),
       ];
     case "return_for_rework":
@@ -267,13 +278,20 @@ export function createCollegiumInitiativesService({
   repository: CollegiumInitiativesRepository;
   assignments?: CollegiumLinkedAssignmentsSource;
   /** Пороги ТЗ 7.2; без источника условия порогов не срабатывают. */
-  settings?: { readSettings(): Promise<CollegiumSettingsInput> };
+  settings?: { contourId?: InitiativeContourId; readSettings(): Promise<CollegiumSettingsInput> };
   /** Совместные эффекты (срез 10б). */
   effectGroups?: CollegiumEffectGroupsRepository;
   transaction: DatabaseTransactionRunner;
   audit: AuditRepository;
   now?: () => Date;
 }) {
+  // Контур (задача 153) берётся из репозитория: права, номера, коды аудита и тексты — его.
+  const { contourId } = repository;
+  assertInitiativeContourSources(contourId, { settings, effectGroups, assignments });
+  const contour = readInitiativeContour(contourId);
+  const labels = initiativeContourLabels[contourId];
+  const assignmentRegistry = readInitiativeAssignmentRegistry(contourId);
+  const initiativeAction = (suffix: string) => `${contour.auditPrefixes.initiative}.${suffix}` as InitiativeAuditAction;
   const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow" }).format(now());
   const moscowYear = () => Number(
     new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Moscow", year: "numeric" })
@@ -287,7 +305,7 @@ export function createCollegiumInitiativesService({
     const [reference, moduleSettings] = await Promise.all([repository.listReference(), readSettings()]);
     const economics = calculateCollegiumEconomics(initiative.card, moduleSettings.discountRatePercent).economics;
     const reasons = listCollegiumPassportReasons(initiative, moduleSettings, reference);
-    return { economics, reasons, gaps: listCollegiumPassportGaps(initiative, reasons, economics) };
+    return { economics, reasons, gaps: listCollegiumPassportGaps(contourId, initiative, reasons, economics) };
   }
 
   async function findVisibleDuplicates(
@@ -297,7 +315,7 @@ export function createCollegiumInitiativesService({
   ) {
     if ((initiative.card.passport?.effects.length ?? 0) === 0) return [];
     const others = (await repository.list()).filter((other) =>
-      canViewCollegiumInitiative(other, profile));
+      canViewCollegiumInitiative(contourId, other, profile));
     return findCollegiumEffectDuplicates(initiative, others);
   }
 
@@ -327,7 +345,7 @@ export function createCollegiumInitiativesService({
     profile: ServerUserProfile,
     verifierRole: CollegiumVerifierRole | undefined,
   ) {
-    const global = collegiumInitiativePermissions(profile);
+    const global = collegiumInitiativePermissions(contourId, profile);
     return global.canView && (
       (global.canManage && controlRoleStatuses.includes(initiative.status)) ||
       verifierRole === "financial"
@@ -344,7 +362,7 @@ export function createCollegiumInitiativesService({
     initiative: CollegiumInitiative,
     profile: ServerUserProfile,
   ): CollegiumAssignableRole[] {
-    const global = collegiumInitiativePermissions(profile);
+    const global = collegiumInitiativePermissions(contourId, profile);
     if (!global.canParticipate || roleFrozenStatuses.includes(initiative.status)) return [];
     const accountId = collegiumAccountId(profile.userId);
     const isDecided = controlRoleStatuses.includes(initiative.status) ||
@@ -403,7 +421,7 @@ export function createCollegiumInitiativesService({
       card,
       ...(effectSnapshot === undefined ? {} : { effectSnapshot }),
     });
-    await recordAudit(profile, "collegium_initiative.update", updated, `${summary}: инициатива ${updated.number}`, details);
+    await recordAudit(profile, initiativeAction("update"), updated, `${summary}: инициатива ${updated.number}`, details);
     return updated;
   }
 
@@ -423,7 +441,7 @@ export function createCollegiumInitiativesService({
     if (effectGroups === undefined) return [];
     const me = collegiumAccountId(profile.userId);
     // Совместный эффект ведут только аккаунты с вкладкой: группа охватывает чужие инициативы.
-    const global = collegiumInitiativePermissions(profile);
+    const global = collegiumInitiativePermissions(contourId, profile);
     const groupIds = [...new Set(Object.values(initiative.workflow.effectShares ?? {}).map(({ groupId }) => groupId))];
     const views: CollegiumEffectGroupView[] = [];
     for (const groupId of groupIds) {
@@ -431,7 +449,7 @@ export function createCollegiumInitiativesService({
       if (group === undefined) continue;
       const members = await Promise.all((await effectGroups.listMembers(groupId)).map(async (member) => {
         const other = member.initiativeId === initiative.id ? initiative : await repository.read(member.initiativeId);
-        const visible = other !== undefined && canViewCollegiumInitiative(other, profile);
+        const visible = other !== undefined && canViewCollegiumInitiative(contourId, other, profile);
         return {
           initiativeId: visible ? member.initiativeId : "",
           number: visible ? other.number : "",
@@ -476,9 +494,9 @@ export function createCollegiumInitiativesService({
   }
 
   function requireView(profile: ServerUserProfile) {
-    const permissions = collegiumInitiativePermissions(profile);
+    const permissions = collegiumInitiativePermissions(contourId, profile);
     if (!permissions.canView) {
-      throw new CollegiumInitiativeError("Инициативы Коллегии недоступны.", 403);
+      throw new CollegiumInitiativeError(`${contour.title} недоступны.`, 403);
     }
     return permissions;
   }
@@ -491,7 +509,7 @@ export function createCollegiumInitiativesService({
     const initiative = await repository.read(id, lock);
     const access = initiative === undefined
       ? undefined
-      : resolveCollegiumInitiativeAccess(initiative, profile);
+      : resolveCollegiumInitiativeAccess(contourId, initiative, profile);
     if (initiative === undefined || access === undefined || !access.visible) {
       // Аккаунт без вкладки и без роли в этой карточке получает прежний ответ.
       requireView(profile);
@@ -517,7 +535,7 @@ export function createCollegiumInitiativesService({
       const person = await repository.readPerson(accountId, true);
       if (person === undefined) {
         throw new CollegiumInitiativeError(
-          `«${collegiumInitiativeFieldLabels[field]}»: выберите действующую учётную запись.`,
+          `«${labels.fields[field]}»: выберите действующую учётную запись.`,
         );
       }
     }
@@ -525,14 +543,7 @@ export function createCollegiumInitiativesService({
 
   function recordAudit(
     profile: ServerUserProfile,
-    action:
-      | "collegium_initiative.create"
-      | "collegium_initiative.update"
-      | "collegium_initiative.transition"
-      | "collegium_initiative.comment"
-      | "collegium_initiative.comment_resolve"
-      | "collegium_initiative.attachment_add"
-      | "collegium_initiative.attachment_delete",
+    action: InitiativeAuditAction,
     initiative: CollegiumInitiative,
     summary: string,
     details: Array<{ label: string; value: string }> = [],
@@ -548,7 +559,7 @@ export function createCollegiumInitiativesService({
       action,
       summary,
       details: [{ label: "Инициатива", value: initiative.card.title }, ...details],
-      targetType: "collegium_initiative",
+      targetType: contour.auditPrefixes.initiative,
       targetId: initiative.id,
     });
   }
@@ -667,7 +678,7 @@ export function createCollegiumInitiativesService({
       new Set(meeting.items.filter((item) => item.removedAt === undefined).map((item) => item.initiativeId)),
     ]));
     const visible = initiatives.filter((initiative) =>
-      canViewCollegiumInitiative(initiative, profile));
+      canViewCollegiumInitiative(contourId, initiative, profile));
     const passportRequiredIds = new Set(visible
       .filter((initiative) => listCollegiumPassportReasons(initiative, moduleSettings, reference).length > 0)
       .map((initiative) => initiative.id));
@@ -713,12 +724,12 @@ export function createCollegiumInitiativesService({
       canComment: permissions.canParticipate && initiative.status !== "closed",
       canResolveComments: canResolveComments(initiative, profile, permissions),
       actions: listAvailableCollegiumActions(initiative, profile.userId, permissions),
-      missingAdmissionFields: listCollegiumAdmissionGaps(initiative.card, people),
+      missingAdmissionFields: listCollegiumAdmissionGaps(contourId, initiative.card, people),
       linkedAssignments,
       summaryStatus: readCollegiumSummaryStatus(initiative, linkedAssignments),
       canCreateAssignments: assignableStatuses.includes(initiative.status) &&
         global.canView &&
-        hasProfileCapability(profile, "business.manage_collegium_assignments") &&
+        hasProfileCapability(profile, assignmentRegistry.manageCapability) &&
         (initiative.status !== "approved_pilot" || passport.gaps.length === 0),
       canRecordResult: canRecordResult(initiative, profile, permissions),
       economics: passport.economics,
@@ -751,17 +762,19 @@ export function createCollegiumInitiativesService({
   }
 
   return {
+    contourId,
+
     async list(
       profile: ServerUserProfile,
       filters: CollegiumInitiativeFilters = {},
     ): Promise<CollegiumInitiativeListResponse> {
-      const permissions = collegiumInitiativePermissions(profile);
+      const permissions = collegiumInitiativePermissions(contourId, profile);
       const registry = await loadRegistry(profile, filters);
       if (!permissions.canView) {
         // Без вкладки реестр — только инициативы, где у аккаунта временная роль:
         // ни справочника всех сотрудников, ни заседаний ему не отдаём.
         const assigned = (await repository.list()).filter((initiative) =>
-          canViewCollegiumInitiative(initiative, profile));
+          canViewCollegiumInitiative(contourId, initiative, profile));
         if (assigned.length === 0) requireView(profile);
         const mentioned = new Set(assigned.flatMap((initiative) => [
           initiative.card.initiatorId,
@@ -797,8 +810,8 @@ export function createCollegiumInitiativesService({
      * по ответу профиль получает пункт меню раздела.
      */
     async hasAssignedInitiatives(profile: ServerUserProfile) {
-      if (collegiumInitiativePermissions(profile).canView) return false;
-      return (await repository.list()).some((initiative) => canViewCollegiumInitiative(initiative, profile));
+      if (collegiumInitiativePermissions(contourId, profile).canView) return false;
+      return (await repository.list()).some((initiative) => canViewCollegiumInitiative(contourId, initiative, profile));
     },
 
     /** Адресаты уведомлений по capability (для доставки после ответа). */
@@ -815,7 +828,7 @@ export function createCollegiumInitiativesService({
       const initiative = await repository.read(initiativeId);
       return initiative === undefined
         ? []
-        : [buildAssignmentCreatedNotification(initiative, assignmentNumber, profile.userId)];
+        : [buildAssignmentCreatedNotification(contourId, initiative, assignmentNumber, profile.userId)];
     },
 
     /** Карточка для печатной формы с именами людей. */
@@ -842,7 +855,7 @@ export function createCollegiumInitiativesService({
       let hasVisible = false;
       for (const initiative of initiatives) {
         // Права считаются на каждую инициативу: временная роль действует только в своей.
-        const { visible, permissions } = resolveCollegiumInitiativeAccess(initiative, profile);
+        const { visible, permissions } = resolveCollegiumInitiativeAccess(contourId, initiative, profile);
         if (!visible) continue;
         hasVisible = true;
         const actions = listAvailableCollegiumActions(initiative, profile.userId, permissions);
@@ -858,7 +871,7 @@ export function createCollegiumInitiativesService({
         } else if (initiative.status === "rework" && rework !== undefined && rework.responsibleId === accountId) {
           add(`Доработка до ${rework.dueDate.split("-").reverse().join(".")}`);
         } else if (initiative.status === "preliminary_review" && actions.includes("admit")) {
-          add("Ждёт допуска к рассмотрению Коллегией");
+          add(`Ждёт допуска к рассмотрению ${contour.terms.bodyInstrumental}`);
         } else if (initiative.status === "ready" && permissions.canManage) {
           add("Готова: включите в повестку заседания");
         } else if (initiative.status === "board_referral" && actions.includes("board_approve")) {
@@ -906,7 +919,7 @@ export function createCollegiumInitiativesService({
       return buildCollegiumDashboard({
         today: today(),
         reference,
-        initiatives: initiatives.filter((initiative) => canViewCollegiumInitiative(initiative, profile)),
+        initiatives: initiatives.filter((initiative) => canViewCollegiumInitiative(contourId, initiative, profile)),
         meetings,
         assignments: linked,
       });
@@ -922,7 +935,7 @@ export function createCollegiumInitiativesService({
         repository.listReference(),
         readSettings(),
       ]);
-      const visible = all.filter((initiative) => canViewCollegiumInitiative(initiative, profile));
+      const visible = all.filter((initiative) => canViewCollegiumInitiative(contourId, initiative, profile));
       const revisions = new Map(await Promise.all(visible.map(async (initiative) =>
         [initiative.id, await repository.listRevisions(initiative.id)] as const)));
       return buildCollegiumBoardReport({
@@ -949,11 +962,11 @@ export function createCollegiumInitiativesService({
     async create(profile: ServerUserProfile, body: unknown, outbox?: CollegiumOutbox) {
       const permissions = requireView(profile);
       if (!permissions.canParticipate) {
-        throw new CollegiumInitiativeError("Создавать инициативы может участник Коллегии.", 403);
+        throw new CollegiumInitiativeError(`Создавать инициативы может ${contour.terms.participant}.`, 403);
       }
       const request = readSaveRequest(body);
       const reference = await repository.listReference();
-      const card = readCollegiumInitiativeCardInput(request.card, reference);
+      const card = readCollegiumInitiativeCardInput(contourId, request.card, reference);
       const ownAccountId = collegiumAccountId(profile.userId);
       // Only a secretary may register an idea on behalf of someone else.
       if (card.initiatorId === "" || !permissions.canManage) {
@@ -966,7 +979,7 @@ export function createCollegiumInitiativesService({
         const sequence = await repository.nextNumber("initiative", moscowYear());
         const initiative: CollegiumInitiative = {
           id: randomUUID(),
-          number: `И-${moscowYear()}-${String(sequence).padStart(4, "0")}`,
+          number: `${contour.numberPrefixes.initiative}-${moscowYear()}-${String(sequence).padStart(4, "0")}`,
           status: "draft",
           revision: 1,
           card,
@@ -990,7 +1003,7 @@ export function createCollegiumInitiativesService({
         });
         await recordAudit(
           profile,
-          "collegium_initiative.create",
+          initiativeAction("create"),
           initiative,
           `Создана инициатива ${initiative.number}`,
         );
@@ -1013,7 +1026,7 @@ export function createCollegiumInitiativesService({
         if (initiative.revision !== request.revision) {
           throw new CollegiumInitiativeError("Инициатива уже изменена. Обновите карточку.", 409);
         }
-        const nextCard = readCollegiumInitiativeCardInput(request.card, reference, initiative.card);
+        const nextCard = readCollegiumInitiativeCardInput(contourId, request.card, reference, initiative.card);
         // The express card form never carries the passport; it is saved separately.
         if (initiative.card.passport !== undefined) nextCard.passport = initiative.card.passport;
         if (!permissions.canManage) {
@@ -1054,12 +1067,12 @@ export function createCollegiumInitiativesService({
         });
         await recordAudit(
           profile,
-          "collegium_initiative.update",
+          initiativeAction("update"),
           updated,
           `Изменена инициатива ${updated.number}`,
           [{
             label: "Изменённые поля",
-            value: changedFields.map((field) => collegiumInitiativeFieldLabels[field]).join(", "),
+            value: changedFields.map((field) => labels.fields[field]).join(", "),
           }],
         );
         return updated;
@@ -1086,8 +1099,8 @@ export function createCollegiumInitiativesService({
       }
       return transaction.run(async () => {
         const { initiative } = await lockForControl(profile, id, record.revision);
-        if (!collegiumInitiativePermissions(profile).canParticipate) {
-          throw new CollegiumInitiativeError("Роли назначает член Коллегии.", 403);
+        if (!collegiumInitiativePermissions(contourId, profile).canParticipate) {
+          throw new CollegiumInitiativeError(`Роли назначает ${contour.terms.member}.`, 403);
         }
         const allowed = listAssignableRoles(initiative, profile);
         const current = (role: CollegiumAssignableRole) => role === "technicalId" || role === "financialId"
@@ -1129,7 +1142,7 @@ export function createCollegiumInitiativesService({
           if (next("effectControllerId") === "" || next("financialId") === "") {
             throw new CollegiumInitiativeError("Назначьте контролёра эффекта и финансового верификатора.");
           }
-          if (!collegiumInitiativePermissions(profile).canManage) {
+          if (!collegiumInitiativePermissions(contourId, profile).canManage) {
             // Проверяющего выбирает тот, кто сам не был владельцем или исполнителем после допуска.
             await assertIndependentAccount(initiative, collegiumAccountId(profile.userId));
           }
@@ -1371,7 +1384,7 @@ export function createCollegiumInitiativesService({
         const previous = await groups.listMembers(groupId, true);
         const locked = await lockGroupInitiatives(profile, [...previous, ...members].map(({ initiativeId }) => initiativeId));
         const me = collegiumAccountId(profile.userId);
-        if (!collegiumInitiativePermissions(profile).canManage &&
+        if (!collegiumInitiativePermissions(contourId, profile).canManage &&
           ![...locked.values()].every((initiative) => initiative.workflow.verifiers?.financialId === me)) {
           throw new CollegiumInitiativeError("Доли ставит секретарь или общий финансовый верификатор всех участников.", 403);
         }
@@ -1449,7 +1462,7 @@ export function createCollegiumInitiativesService({
         if ([...locked.values()].some((initiative) => !factStatuses.includes(initiative.status))) {
           throw new CollegiumInitiativeError("Факт совместного эффекта вносится, когда все участники в реализации или на подтверждении.", 409);
         }
-        const permissions = collegiumInitiativePermissions(profile);
+        const permissions = collegiumInitiativePermissions(contourId, profile);
         if (!permissions.canManage && !(permissions.canParticipate &&
           [...locked.values()].some((initiative) => isResultReporter(initiative, profile.userId)))) {
           throw new CollegiumInitiativeError("Факт вносят владелец или исполнитель участника либо секретарь.", 403);
@@ -1497,7 +1510,7 @@ export function createCollegiumInitiativesService({
         if (initiative.revision !== request.revision) {
           throw new CollegiumInitiativeError("Инициатива уже изменена. Обновите карточку.", 409);
         }
-        const passport = readCollegiumPassportInput(request.passport, {
+        const passport = readCollegiumPassportInput(contourId, request.passport, {
           reference,
           previous: initiative.card.passport,
         });
@@ -1553,7 +1566,7 @@ export function createCollegiumInitiativesService({
         });
         await recordAudit(
           profile,
-          "collegium_initiative.update",
+          initiativeAction("update"),
           updated,
           `Изменён полный паспорт инициативы ${updated.number}`,
           [{ label: "Изменённые поля", value: "Полный паспорт" }],
@@ -1572,6 +1585,7 @@ export function createCollegiumInitiativesService({
         const toStatus = planCollegiumAction(initiative, request.action, profile.userId, permissions);
         if (request.action === "admit") {
           const gaps = listCollegiumAdmissionGaps(
+            contourId,
             initiative.card,
             await readRolePeople(initiative.card, true),
           );
@@ -1665,16 +1679,16 @@ export function createCollegiumInitiativesService({
         });
         await recordAudit(
           profile,
-          "collegium_initiative.transition",
+          initiativeAction("transition"),
           updated,
           `${collegiumInitiativeActionLabels[request.action]}: инициатива ${updated.number}`,
           [
-            { label: "Было", value: collegiumInitiativeStatusLabels[initiative.status] },
-            { label: "Стало", value: collegiumInitiativeStatusLabels[toStatus] },
+            { label: "Было", value: labels.statuses[initiative.status] },
+            { label: "Стало", value: labels.statuses[toStatus] },
             ...(request.comment === "" ? [] : [{ label: "Комментарий", value: request.comment }]),
           ],
         );
-        outbox?.push(...buildActionNotifications(initiative, updated, request.action, profile.userId));
+        outbox?.push(...buildActionNotifications(contourId, initiative, updated, request.action, profile.userId));
         return updated;
       });
     },
@@ -1700,7 +1714,7 @@ export function createCollegiumInitiativesService({
         await repository.insertComment(initiative.id, comment);
         await recordAudit(
           profile,
-          "collegium_initiative.comment",
+          initiativeAction("comment"),
           initiative,
           `Комментарий к инициативе ${initiative.number}`,
         );
@@ -1747,7 +1761,7 @@ export function createCollegiumInitiativesService({
           comment: result.description,
           card: initiative.card,
         });
-        await recordAudit(profile, "collegium_initiative.update", updated, `Фактический результат инициативы ${updated.number}`);
+        await recordAudit(profile, initiativeAction("update"), updated, `Фактический результат инициативы ${updated.number}`);
         return updated;
       });
     },
@@ -1804,7 +1818,7 @@ export function createCollegiumInitiativesService({
         });
         await recordAudit(
           profile,
-          "collegium_initiative.transition",
+          initiativeAction("transition"),
           updated,
           `Инициатива ${updated.number} в реализации`,
           [{ label: "Поручение", value: assignment.number }],
@@ -1849,7 +1863,7 @@ export function createCollegiumInitiativesService({
         );
         await recordAudit(
           profile,
-          "collegium_initiative.attachment_add",
+          initiativeAction("attachment_add"),
           initiative,
           `Приложен файл к инициативе ${initiative.number}`,
           [{ label: "Файл", value: fileName }],
@@ -1877,7 +1891,7 @@ export function createCollegiumInitiativesService({
         );
         await recordAudit(
           profile,
-          "collegium_initiative.attachment_add",
+          initiativeAction("attachment_add"),
           initiative,
           `Приложена ссылка к инициативе ${initiative.number}`,
           [{ label: "Ссылка", value: link.label }],
@@ -1909,7 +1923,7 @@ export function createCollegiumInitiativesService({
         await repository.deleteAttachment({ type: "initiative", id }, attachmentId, now(), profile.displayName);
         await recordAudit(
           profile,
-          "collegium_initiative.attachment_delete",
+          initiativeAction("attachment_delete"),
           initiative,
           `Удалён материал инициативы ${initiative.number}`,
           [{ label: "Материал", value: attachment.label }],
@@ -1936,7 +1950,7 @@ export function createCollegiumInitiativesService({
         }
         await recordAudit(
           profile,
-          "collegium_initiative.comment_resolve",
+          initiativeAction("comment_resolve"),
           initiative,
           `Отмечено устранение по инициативе ${initiative.number}`,
         );

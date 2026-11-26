@@ -1,3 +1,4 @@
+import { readInitiativeContour, type InitiativeContourId } from "../contracts/collegiumInitiatives.js";
 import type { CollegiumNotification } from "../domain/collegiumNotifications.js";
 import { formatCollegiumNotificationText } from "../domain/collegiumNotifications.js";
 import type { NotificationSettingsRepository } from "../repositories/notificationSettingsRepository.js";
@@ -9,13 +10,15 @@ type CapabilityReader = {
 };
 
 /**
- * Отправка уведомлений «Инициатив Коллегии» после ответа клиенту. Адресат
- * получает сообщение, только если сейчас видит инициативы (или явно назначен
- * держателем временной роли этой инициативы) и включил канал для типа
- * `collegium_initiatives`; автор действия исключается. Каждое письмо —
+ * Отправка уведомлений инициатив контура после ответа клиенту. Адресат
+ * получает сообщение, только если сейчас видит инициативы своего контура (или
+ * явно назначен держателем временной роли этой инициативы) и включил канал для
+ * типа рассылки контура (`collegium_initiatives`, `manager_initiatives`);
+ * автор действия исключается. Каждое письмо —
  * одному адресату, в лог уходит только стабильный код без адресов.
  */
 export async function deliverCollegiumNotifications({
+  contourId,
   notifications,
   people,
   notificationSettings,
@@ -23,6 +26,7 @@ export async function deliverCollegiumNotifications({
   maxService,
   onError = () => console.warn("collegium_notifications.delivery_failed"),
 }: {
+  contourId: InitiativeContourId;
   notifications: readonly CollegiumNotification[];
   people: CapabilityReader;
   notificationSettings: Pick<NotificationSettingsRepository, "listDeliveryRecipients">;
@@ -31,13 +35,14 @@ export async function deliverCollegiumNotifications({
   onError?: () => void;
 }) {
   if (notifications.length === 0) return;
+  const { capabilities, notificationType } = readInitiativeContour(contourId);
   let viewers: Set<string>;
   let contacts: Map<string, { email?: string; maxUserId?: string }>;
   try {
-    viewers = new Set(await people.listUserIdsWithCapability("business.view_collegium_initiatives"));
+    viewers = new Set(await people.listUserIdsWithCapability(capabilities.view));
     contacts = new Map();
     // One user may be listed once per position; merge enabled channels.
-    for (const recipient of await notificationSettings.listDeliveryRecipients("collegium_initiatives")) {
+    for (const recipient of await notificationSettings.listDeliveryRecipients(notificationType)) {
       const current = contacts.get(recipient.userId) ?? {};
       contacts.set(recipient.userId, {
         email: current.email ?? recipient.email,

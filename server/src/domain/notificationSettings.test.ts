@@ -26,6 +26,7 @@ test("notification catalog follows the administrator and user rows from List9", 
       ["general_director_assignments", "Поручения Гендиректора"],
       ["collegium_assignments", "Поручения Коллегии"],
       ["collegium_initiatives", "Инициативы Коллегии"],
+      ["manager_initiatives", "Инициативы Управленцев"],
     ],
   );
 });

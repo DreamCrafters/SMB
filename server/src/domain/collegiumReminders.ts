@@ -1,9 +1,15 @@
-import type { CollegiumInitiative, CollegiumMeeting } from "../contracts/collegiumInitiatives.js";
+import {
+  readInitiativeContour,
+  type CollegiumInitiative,
+  type CollegiumInitiativeCapability,
+  type CollegiumMeeting,
+  type InitiativeContourId,
+} from "../contracts/collegiumInitiatives.js";
 import type { DirectorAssignment } from "../contracts/directorAssignments.js";
 import { listCollegiumRoleHolderIds } from "./collegiumInitiative.js";
 
 /**
- * Напоминания и эскалации «Инициатив Коллегии» (ТЗ 12.1–12.2). Рабочие дни —
+ * Напоминания и эскалации инициатив контура (ТЗ 12.1–12.2). Рабочие дни —
  * будни без праздничного календаря, как у поручений; даты — календарные даты
  * Москвы `YYYY-MM-DD`.
  */
@@ -59,7 +65,7 @@ export type CollegiumReminder = {
   /** Держатели временных ролей инициативы: явному адресату из их числа вкладка не нужна. */
   roleHolderUserIds: string[];
   /** Пользователи с этой capability тоже адресаты (эскалация председателю). */
-  audienceCapability?: "business.approve_collegium_initiatives";
+  audienceCapability?: CollegiumInitiativeCapability;
   subject: string;
   text: string;
 };
@@ -86,11 +92,13 @@ function workdayWord(count: number) {
 
 /** Все напоминания и эскалации, которые приходятся на `today`. */
 export function listCollegiumReminders({
+  contourId,
   today,
   initiatives,
   meetings,
   assignments,
 }: {
+  contourId: InitiativeContourId;
   today: string;
   initiatives: readonly CollegiumInitiative[];
   meetings: readonly CollegiumMeeting[];
@@ -174,7 +182,7 @@ export function listCollegiumReminders({
       offset: -1,
       userIds: userIds(initiative.card.ownerId),
       roleHolderUserIds: roleHolderUserIds(initiative),
-      audienceCapability: "business.approve_collegium_initiatives",
+      audienceCapability: readInitiativeContour(contourId).capabilities.chair,
       subject: `${initiative.number}: просрочено поручение ${assignment.number}${repeated ? " (повторная просрочка)" : ""}`,
       text: `Инициатива ${initiative.number} «${initiative.card.title}».\nПоручение ${assignment.number} не выполнено в срок ${formatDate(assignment.currentOccurrenceDate)}.${repeated ? "\nПо инициативе просрочено несколько поручений." : ""}`,
     });

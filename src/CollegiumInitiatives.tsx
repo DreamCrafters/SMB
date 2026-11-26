@@ -15,10 +15,7 @@ import {
   collegiumEffectPeriods,
   collegiumYesNoLabels,
   collegiumYesNoOptions,
-  collegiumInitiativeFieldLabels,
-  collegiumInitiativeStatusLabels,
   collegiumInitiativeStages,
-  collegiumInitiativeStageLabels,
   collegiumInitiativeStatuses,
   collegiumRecurringPeriodLabels,
   collegiumRecurringPeriods,
@@ -36,6 +33,9 @@ import {
   type CollegiumInitiativeListResponse,
   type CollegiumInitiativeStatus,
   type CollegiumPerson,
+  readInitiativeContour,
+  type InitiativeContourId,
+  type InitiativeContourLabels,
 } from "./contracts/collegiumInitiatives";
 import type { ServerUserProfile } from "./contracts";
 import { CoExecutorPicker } from "./CoExecutorPicker";
@@ -47,22 +47,7 @@ import { EffectControlSection, RoleAssignmentPanel } from "./CollegiumEffectCont
 import { LoadingIndicator } from "./LoadingIndicator";
 import { ManagedTable } from "./ManagedTable";
 import { TableCell, TableHeader } from "./TableCell";
-import {
-  actOnCollegiumInitiative,
-  collegiumBoardMaterialsPath,
-  collegiumInitiativeCardPdfPath,
-  collegiumRegistryExportPath,
-  downloadCollegiumFile,
-  requestCollegiumAttention,
-  createCollegiumAssignmentFromInitiative,
-  recordCollegiumInitiativeResult,
-  collegiumInitiativeAttachmentsApi,
-  commentCollegiumInitiative,
-  requestCollegiumInitiative,
-  resolveCollegiumInitiativeComment,
-  requestCollegiumInitiatives,
-  saveCollegiumInitiative,
-} from "./services/collegiumInitiatives";
+import { downloadCollegiumFile } from "./services/collegiumInitiatives";
 import type { ShowToast } from "./services/toastStack";
 import { readShortUserMessage } from "./services/userFacingMessages";
 import {
@@ -70,10 +55,12 @@ import {
   CardSection,
   CardValue,
   FormSection,
+  InitiativeContourProvider,
   formatAmount,
   formatDate,
   formatDateTime,
   saveBlob,
+  useInitiativeContour,
   usePeopleIndex,
   useServerData,
 } from "./CollegiumShared";
@@ -92,18 +79,79 @@ type LoadState<T> =
   | { status: "error"; message: string };
 
 /**
- * Задача 135: модуль «Инициативы Коллегии». Срез 1 — реестр, карточка и
- * экспресс-карта; маршрут, заседания и поручения подключаются следующими
- * срезами (docs/collegium-initiatives.md). Права и данные приходят с сервера,
- * кнопки лишь отражают server-owned разрешения.
+ * Задача 135: модуль инициатив (Коллегия), задача 153: тот же модуль для второго
+ * контура (Управленцы) — контур задаёт `contourId`, тексты, подписи и пути API
+ * берутся из его описателя. Права и данные приходят с сервера, кнопки лишь
+ * отражают server-owned разрешения.
  */
 export function CollegiumInitiativesWorkspace({
+  contourId,
+  contourIds = [contourId],
   profile,
+  onContourChange,
   onShowToast,
 }: {
+  contourId: InitiativeContourId;
+  /** Контуры, доступные аккаунту; переключатель показывается, когда их больше одного. */
+  contourIds?: readonly InitiativeContourId[];
   profile: ServerUserProfile;
+  onContourChange?: (contourId: InitiativeContourId) => void;
   onShowToast: ShowToast;
 }) {
+  return (
+    <InitiativeContourProvider contourId={contourId} key={contourId}>
+      <InitiativesWorkspaceContent
+        contourIds={contourIds}
+        profile={profile}
+        onContourChange={onContourChange}
+        onShowToast={onShowToast}
+      />
+    </InitiativeContourProvider>
+  );
+}
+
+/** Переключатель «Инициативы Коллегии» / «Инициативы Управленцев»: только при двух контурах. */
+function ContourSwitch({
+  contourIds,
+  onChange,
+}: {
+  contourIds: readonly InitiativeContourId[];
+  onChange?: (contourId: InitiativeContourId) => void;
+}) {
+  const { contourId } = useInitiativeContour();
+  if (contourIds.length < 2 || onChange === undefined) return null;
+  return (
+    <div className="collegium-section-tabs collegium-contour-tabs" role="tablist" aria-label="Контур инициатив">
+      {contourIds.map((id) => (
+        <button
+          aria-selected={id === contourId}
+          className={id === contourId ? "is-active" : undefined}
+          key={id}
+          role="tab"
+          type="button"
+          onClick={() => {
+            if (id !== contourId) onChange(id);
+          }}
+        >
+          {readInitiativeContour(id).title}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function InitiativesWorkspaceContent({
+  contourIds,
+  profile,
+  onContourChange,
+  onShowToast,
+}: {
+  contourIds: readonly InitiativeContourId[];
+  profile: ServerUserProfile;
+  onContourChange?: (contourId: InitiativeContourId) => void;
+  onShowToast: ShowToast;
+}) {
+  const { api, contour } = useInitiativeContour();
   const [listState, setListState] = useState<LoadState<CollegiumInitiativeListResponse>>({
     status: "loading",
   });
@@ -115,7 +163,7 @@ export function CollegiumInitiativesWorkspace({
 
   useEffect(() => {
     const controller = new AbortController();
-    requestCollegiumInitiatives(controller.signal, JSON.parse(filtersKey) as CollegiumInitiativeFilters).then(
+    api.requestCollegiumInitiatives(controller.signal, JSON.parse(filtersKey) as CollegiumInitiativeFilters).then(
       (data) => setListState({ status: "ready", data }),
       (error: unknown) => {
         if (controller.signal.aborted) return;
@@ -156,8 +204,9 @@ export function CollegiumInitiativesWorkspace({
   return (
     <section className="collegium-initiatives-workspace">
       <header className="collegium-initiatives-header">
-        <span className="eyebrow">Коллегия</span>
-        <h2>Инициативы Коллегии</h2>
+        <ContourSwitch contourIds={contourIds} onChange={onContourChange} />
+        <span className="eyebrow">{contour.terms.body}</span>
+        <h2>{contour.title}</h2>
         <div className="collegium-section-tabs" role="tablist">
           {([
             ["initiatives", "Инициативы"],
@@ -256,8 +305,9 @@ function AttentionPanel({
   refreshVersion: number;
   onOpen: (id: string) => void;
 }) {
+  const { api } = useInitiativeContour();
   const state = useServerData(
-    (signal) => requestCollegiumAttention(signal),
+    (signal) => api.requestCollegiumAttention(signal),
     "Не удалось загрузить список действий.",
     refreshVersion,
   );
@@ -296,6 +346,7 @@ function InitiativeRegistry({
   onCreate: () => void;
   onOpen: (id: string) => void;
 }) {
+  const { api, contour, labels } = useInitiativeContour();
   const [draft, setDraft] = useState<CollegiumInitiativeFilters>(filters);
   const [showMore, setShowMore] = useState(() =>
     Object.keys(filters).some((key) => !["query", "status", "directionCode", "mine"].includes(key)));
@@ -365,8 +416,8 @@ function InitiativeRegistry({
     setIsExporting(true);
     setMessage("");
     try {
-      const blob = await downloadCollegiumFile(collegiumRegistryExportPath(kind, filters));
-      saveBlob(blob, `Реестр инициатив Коллегии.${kind}`);
+      const blob = await downloadCollegiumFile(api.collegiumRegistryExportPath(kind, filters));
+      saveBlob(blob, `Реестр инициатив ${contour.terms.bodyGenitive}.${kind}`);
     } catch (error) {
       setMessage(readShortUserMessage(error instanceof Error ? error.message : "", "Не удалось сформировать выгрузку."));
     } finally {
@@ -397,7 +448,7 @@ function InitiativeRegistry({
             >
               <option value="">Все статусы</option>
               {collegiumInitiativeStatuses.map((item) => (
-                <option key={item} value={item}>{collegiumInitiativeStatusLabels[item]}</option>
+                <option key={item} value={item}>{labels.statuses[item]}</option>
               ))}
             </select>
           </label>
@@ -433,7 +484,7 @@ function InitiativeRegistry({
               >
                 <option value="">Все стадии</option>
                 {collegiumInitiativeStages.map((stage) => (
-                  <option key={stage} value={stage}>{collegiumInitiativeStageLabels[stage]}</option>
+                  <option key={stage} value={stage}>{labels.stages[stage]}</option>
                 ))}
               </select>
             </label>
@@ -463,7 +514,7 @@ function InitiativeRegistry({
             {text("actualEffectMin", "Фактический эффект от, ₽", { type: "amount" })}
             {text("actualEffectMax", "Фактический эффект до, ₽", { type: "amount" })}
             <label className="collegium-field">
-              <span>Заседание Коллегии</span>
+              <span>{`Заседание ${contour.terms.bodyGenitive}`}</span>
               <select
                 value={draft.meetingId ?? ""}
                 onChange={(event) => {
@@ -576,7 +627,7 @@ function InitiativeRegistry({
                   <TableCell>{initiative.card.title}</TableCell>
                   <TableCell>
                     <span className={`collegium-status collegium-status-${initiative.status}`}>
-                      {collegiumInitiativeStatusLabels[initiative.status]}
+                      {labels.statuses[initiative.status]}
                     </span>
                     {overdue.has(initiative.id) ? <span className="collegium-overdue-mark">просрочены поручения</span> : null}
                     {passportRequired.has(initiative.id) ? <span className="collegium-passport-mark">нужен полный паспорт</span> : null}
@@ -618,6 +669,7 @@ function InitiativeCardView({
   onChanged: () => void;
   onShowToast: ShowToast;
 }) {
+  const { api, labels } = useInitiativeContour();
   const detail = useInitiativeDetail(id, refreshVersion);
   const peopleIndex = usePeopleIndex(data.people);
   const [diffRevision, setDiffRevision] = useState<number>();
@@ -652,7 +704,7 @@ function InitiativeCardView({
           <span className="eyebrow">{initiative.number}</span>
           <h3>{card.title}</h3>
           <span className={`collegium-status collegium-status-${initiative.status}`}>
-            {collegiumInitiativeStatusLabels[initiative.status]}
+            {labels.statuses[initiative.status]}
           </span>
         </div>
         <div className="collegium-form-actions">
@@ -661,7 +713,7 @@ function InitiativeCardView({
             className="secondary-button"
             type="button"
             onClick={() => {
-              void downloadCollegiumFile(collegiumInitiativeCardPdfPath(initiative.id)).then(
+              void downloadCollegiumFile(api.collegiumInitiativeCardPdfPath(initiative.id)).then(
                 (blob) => saveBlob(blob, `Инициатива ${initiative.number}.pdf`),
                 (error: unknown) => onShowToast(
                   "Печатная форма недоступна",
@@ -678,7 +730,7 @@ function InitiativeCardView({
               className="secondary-button"
               type="button"
               onClick={() => {
-                void downloadCollegiumFile(collegiumBoardMaterialsPath(initiative.id)).then(
+                void downloadCollegiumFile(api.collegiumBoardMaterialsPath(initiative.id)).then(
                   (blob) => saveBlob(blob, `Материалы для СД ${initiative.number}.pdf`),
                   (error: unknown) => onShowToast(
                     "Материалы для СД недоступны",
@@ -715,55 +767,55 @@ function InitiativeCardView({
       <CardSection title="Идентификация">
         <CardValue label="Инициатор" value={person(card.initiatorId)} />
         <CardValue label="Дата создания" value={formatDateTime(initiative.createdAt)} />
-        <CardValue label={collegiumInitiativeFieldLabels.directionCode} value={card.directionLabel} />
-        <CardValue label={collegiumInitiativeFieldLabels.effectTypeCodes} value={card.effectTypeLabels.join(", ")} />
+        <CardValue label={labels.fields.directionCode} value={card.directionLabel} />
+        <CardValue label={labels.fields.effectTypeCodes} value={card.effectTypeLabels.join(", ")} />
       </CardSection>
       <CardSection title="Проблема">
-        <CardValue label={collegiumInitiativeFieldLabels.problem} value={card.problem} wide />
-        <CardValue label={collegiumInitiativeFieldLabels.baselineValue} value={card.baselineValue} />
-        <CardValue label={collegiumInitiativeFieldLabels.baselinePeriod} value={card.baselinePeriod} />
-        <CardValue label={collegiumInitiativeFieldLabels.baselineSource} value={card.baselineSource} />
+        <CardValue label={labels.fields.problem} value={card.problem} wide />
+        <CardValue label={labels.fields.baselineValue} value={card.baselineValue} />
+        <CardValue label={labels.fields.baselinePeriod} value={card.baselinePeriod} />
+        <CardValue label={labels.fields.baselineSource} value={card.baselineSource} />
       </CardSection>
       <CardSection title="Решение">
-        <CardValue label={collegiumInitiativeFieldLabels.solution} value={card.solution} wide />
-        <CardValue label={collegiumInitiativeFieldLabels.changeScope} value={card.changeScope} wide />
+        <CardValue label={labels.fields.solution} value={card.solution} wide />
+        <CardValue label={labels.fields.changeScope} value={card.changeScope} wide />
       </CardSection>
       <CardSection title="Эффект">
-        <CardValue label={collegiumInitiativeFieldLabels.expectedEffectAmount} value={formatAmount(card.expectedEffectAmount, "")} />
-        <CardValue label={collegiumInitiativeFieldLabels.expectedEffectPeriod} value={formatEffectPeriod(card.expectedEffectPeriod)} />
-        <CardValue label={collegiumInitiativeFieldLabels.expectedEffectKind} value={card.expectedEffectKind} />
-        <CardValue label={collegiumInitiativeFieldLabels.effectMethod} value={card.effectMethod} wide />
+        <CardValue label={labels.fields.expectedEffectAmount} value={formatAmount(card.expectedEffectAmount, "")} />
+        <CardValue label={labels.fields.expectedEffectPeriod} value={formatEffectPeriod(card.expectedEffectPeriod)} />
+        <CardValue label={labels.fields.expectedEffectKind} value={card.expectedEffectKind} />
+        <CardValue label={labels.fields.effectMethod} value={card.effectMethod} wide />
       </CardSection>
       <CardSection title="Ресурсы">
-        <CardValue label={collegiumInitiativeFieldLabels.oneTimeCostAmount} value={formatCardField(card, "oneTimeCostAmount", person)} />
-        <CardValue label={collegiumInitiativeFieldLabels.oneTimeCostSource} value={card.oneTimeCostSource} />
-        <CardValue label={collegiumInitiativeFieldLabels.recurringCostAmount} value={formatCardField(card, "recurringCostAmount", person)} />
-        <CardValue label={collegiumInitiativeFieldLabels.capexAmount} value={formatAmount(card.capexAmount, "")} />
-        <CardValue label={collegiumInitiativeFieldLabels.internalResources} value={card.internalResources} wide />
+        <CardValue label={labels.fields.oneTimeCostAmount} value={formatCardField(card, "oneTimeCostAmount", person)} />
+        <CardValue label={labels.fields.oneTimeCostSource} value={card.oneTimeCostSource} />
+        <CardValue label={labels.fields.recurringCostAmount} value={formatCardField(card, "recurringCostAmount", person)} />
+        <CardValue label={labels.fields.capexAmount} value={formatAmount(card.capexAmount, "")} />
+        <CardValue label={labels.fields.internalResources} value={card.internalResources} wide />
       </CardSection>
       <EconomicsSection detail={detail.data} />
       <PassportSection detail={detail.data} onEdit={onEditPassport} />
       <CardSection title="Роли и сроки">
-        <CardValue label={collegiumInitiativeFieldLabels.ownerId} value={person(card.ownerId)} />
-        <CardValue label={collegiumInitiativeFieldLabels.executorId} value={person(card.executorId)} />
-        <CardValue label={collegiumInitiativeFieldLabels.executionControllerId} value={person(card.executionControllerId)} />
-        <CardValue label={collegiumInitiativeFieldLabels.effectControllerId} value={person(card.effectControllerId)} />
-        <CardValue label={collegiumInitiativeFieldLabels.plannedStart} value={formatDate(card.plannedStart, "")} />
-        <CardValue label={collegiumInitiativeFieldLabels.plannedResult} value={formatDate(card.plannedResult, "")} />
+        <CardValue label={labels.fields.ownerId} value={person(card.ownerId)} />
+        <CardValue label={labels.fields.executorId} value={person(card.executorId)} />
+        <CardValue label={labels.fields.executionControllerId} value={person(card.executionControllerId)} />
+        <CardValue label={labels.fields.effectControllerId} value={person(card.effectControllerId)} />
+        <CardValue label={labels.fields.plannedStart} value={formatDate(card.plannedStart, "")} />
+        <CardValue label={labels.fields.plannedResult} value={formatDate(card.plannedResult, "")} />
       </CardSection>
       <RoleAssignmentPanel detail={detail.data} people={data.people} onChanged={reload} />
       <CardSection title="KPI, риски и решение">
-        <CardValue label={collegiumInitiativeFieldLabels.kpiCriterion} value={card.kpiCriterion} wide />
-        <CardValue label={collegiumInitiativeFieldLabels.kpiSource} value={card.kpiSource} />
-        <CardValue label={collegiumInitiativeFieldLabels.requestedDecision} value={formatCardField(card, "requestedDecision", person)} />
-        <CardValue label={collegiumInitiativeFieldLabels.risks} value={formatRisks(card)} wide />
+        <CardValue label={labels.fields.kpiCriterion} value={card.kpiCriterion} wide />
+        <CardValue label={labels.fields.kpiSource} value={card.kpiSource} />
+        <CardValue label={labels.fields.requestedDecision} value={formatCardField(card, "requestedDecision", person)} />
+        <CardValue label={labels.fields.risks} value={formatRisks(card)} wide />
         {(["changesTechnology", "newProductOrMarket", "boardDecisionRequired"] as const).map((field) => (
-          <CardValue key={field} label={collegiumInitiativeFieldLabels[field]} value={formatCardField(card, field, person)} />
+          <CardValue key={field} label={labels.fields[field]} value={formatCardField(card, field, person)} />
         ))}
       </CardSection>
 
       <AttachmentsSection
-        api={collegiumInitiativeAttachmentsApi(initiative.id)}
+        api={api.collegiumInitiativeAttachmentsApi(initiative.id)}
         attachments={detail.data.attachments}
         canAttach={detail.data.canAttach}
         ownerLabel={`${initiative.number} · ${card.title}`}
@@ -799,7 +851,7 @@ function InitiativeCardView({
                   <TableCell>{revision.revision}</TableCell>
                   <TableCell>{formatDateTime(revision.createdAt)}</TableCell>
                   <TableCell>{revision.authorDisplayName}</TableCell>
-                  <TableCell>{collegiumInitiativeStatusLabels[revision.status]}</TableCell>
+                  <TableCell>{labels.statuses[revision.status]}</TableCell>
                   <TableCell>
                     {revision.changedFields.length === 0
                       ? "—"
@@ -811,7 +863,7 @@ function InitiativeCardView({
                               diffRevision === revision.revision ? undefined : revision.revision,
                             )}
                           >
-                            {revision.changedFields.map(changedFieldLabel).join(", ")}
+                            {revision.changedFields.map((field) => changedFieldLabel(labels, field)).join(", ")}
                           </button>
                         )}
                   </TableCell>
@@ -828,7 +880,7 @@ function InitiativeCardView({
             <dl className="collegium-diff-list">
               {diffAfter.changedFields.map((field) => (
                 <div className="collegium-diff-row" key={field}>
-                  <dt>{changedFieldLabel(field)}</dt>
+                  <dt>{changedFieldLabel(labels, field)}</dt>
                   <dd className="collegium-diff-before">{formatChangedField(diffBefore.card, field, person) || "—"}</dd>
                   <dd className="collegium-diff-after">{formatChangedField(diffAfter.card, field, person) || "—"}</dd>
                 </div>
@@ -852,6 +904,7 @@ function WorkflowPanel({
   onChanged: () => void;
   onShowToast: ShowToast;
 }) {
+  const { api, contour } = useInitiativeContour();
   const { initiative, actions, missingAdmissionFields } = detail;
   const [pendingAction, setPendingAction] = useState<CollegiumInitiativeAction>();
   const [comment, setComment] = useState("");
@@ -888,7 +941,7 @@ function WorkflowPanel({
     setIsSaving(true);
     setMessage("");
     try {
-      await actOnCollegiumInitiative(initiative.id, {
+      await api.actOnCollegiumInitiative(initiative.id, {
         action: pendingAction,
         revision: initiative.revision,
         ...(comment.trim() === "" ? {} : { comment: comment.trim() }),
@@ -936,10 +989,10 @@ function WorkflowPanel({
       ) : null}
       {showsAdmission ? (
         missingAdmissionFields.length === 0 ? (
-          <p className="collegium-admission-ready">Карточка заполнена для вынесения на Коллегию.</p>
+          <p className="collegium-admission-ready">{`Карточка заполнена для вынесения ${contour.terms.submitTarget}.`}</p>
         ) : (
           <div className="collegium-admission-gaps">
-            <strong>Для вынесения на Коллегию не хватает:</strong>
+            <strong>{`Для вынесения ${contour.terms.submitTarget} не хватает:`}</strong>
             <ul>
               {missingAdmissionFields.map((gap, index) => <li key={index}>{gap}</li>)}
             </ul>
@@ -1073,7 +1126,7 @@ const implementationStatuses: readonly CollegiumInitiativeStatus[] = [
   "done_unconfirmed",
 ];
 
-/** Исполнение: поручения Коллегии, фактический результат и подтверждение эффекта. */
+/** Исполнение: поручения контура, фактический результат и подтверждение эффекта. */
 function ImplementationSection({
   detail,
   people,
@@ -1085,6 +1138,7 @@ function ImplementationSection({
   onChanged: () => void;
   onShowToast: ShowToast;
 }) {
+  const { contour } = useInitiativeContour();
   const { initiative, linkedAssignments, canCreateAssignments, canRecordResult, summaryStatus } = detail;
   const result = initiative.workflow.result;
   const confirmation = initiative.workflow.effectConfirmation;
@@ -1108,7 +1162,7 @@ function ImplementationSection({
       </h4>
       {initiative.workflow.lastDecision === undefined ? null : (
         <p className="collegium-note">
-          {`Решение Коллегии: ${collegiumDecisionLabels[initiative.workflow.lastDecision.decision]}, протокол № ${initiative.workflow.lastDecision.protocolNumber} от ${formatDate(initiative.workflow.lastDecision.meetingDate)}, вопрос ${initiative.workflow.lastDecision.itemOrder}.`}
+          {`Решение ${contour.terms.bodyGenitive}: ${collegiumDecisionLabels[initiative.workflow.lastDecision.decision]}, протокол № ${initiative.workflow.lastDecision.protocolNumber} от ${formatDate(initiative.workflow.lastDecision.meetingDate)}, вопрос ${initiative.workflow.lastDecision.itemOrder}.`}
         </p>
       )}
       {linkedAssignments.length === 0 ? (
@@ -1225,9 +1279,12 @@ function AssignmentFromInitiativeForm({
   onCancel: () => void;
   onCreated: (number: string) => void;
 }) {
+  const { api, registry } = useInitiativeContour();
   const { initiative } = detail;
   const card = initiative.card;
   const decision = initiative.workflow.lastDecision;
+  // Поля протокола есть только у реестра с протоколом (Коллегия); у остальных их быть не должно.
+  const protocol = registry.hasProtocol ? decision : undefined;
   const peopleIndex = usePeopleIndex(people);
   const [summary, setSummary] = useState(`По инициативе ${initiative.number} «${card.title}»: `);
   const [responsibleId, setResponsibleId] = useState(card.executorId);
@@ -1252,7 +1309,7 @@ function AssignmentFromInitiativeForm({
     setIsSaving(true);
     setMessage("");
     try {
-      const assignment = await createCollegiumAssignmentFromInitiative({
+      const assignment = await api.createAssignmentFromInitiative({
         assignedOn: today,
         kind: "Поручение",
         summary: summary.trim(),
@@ -1269,9 +1326,13 @@ function AssignmentFromInitiativeForm({
         progress: "",
         incomingNumber: "",
         sourceBoardAssignmentId: null,
-        meetingDate: decision?.meetingDate ?? "",
-        protocolNumber: decision?.protocolNumber ?? "",
-        decisionNumber: decision === undefined ? "" : String(decision.itemOrder),
+        ...(registry.hasProtocol
+          ? {
+              meetingDate: protocol?.meetingDate ?? "",
+              protocolNumber: protocol?.protocolNumber ?? "",
+              decisionNumber: protocol === undefined ? "" : String(protocol.itemOrder),
+            }
+          : {}),
         sourceInitiativeId: initiative.id,
       }, `Создано из инициативы ${initiative.number}`);
       onCreated(assignment.number);
@@ -1284,11 +1345,11 @@ function AssignmentFromInitiativeForm({
 
   return (
     <form className="collegium-action-form" noValidate onSubmit={submit}>
-      <strong>Поручение Коллегии по инициативе</strong>
+      <strong>{`Поручение ${registry.ownerGenitive} по инициативе`}</strong>
       <p className="collegium-note">
-        {decision === undefined
-          ? "Поручение будет создано в реестре «Поручения Коллегии»."
-          : `Протокол № ${decision.protocolNumber} от ${formatDate(decision.meetingDate)}, вопрос ${decision.itemOrder} — подставятся в поручение.`}
+        {protocol === undefined
+          ? `Поручение будет создано в реестре «${registry.title}».`
+          : `Протокол № ${protocol.protocolNumber} от ${formatDate(protocol.meetingDate)}, вопрос ${protocol.itemOrder} — подставятся в поручение.`}
       </p>
       <div className="collegium-field-grid">
         <label className="collegium-field collegium-field-wide">
@@ -1376,6 +1437,7 @@ function ResultForm({
   onCancel: () => void;
   onSaved: () => void;
 }) {
+  const { api } = useInitiativeContour();
   const { initiative } = detail;
   const current = initiative.workflow.result;
   const [description, setDescription] = useState(current?.description ?? "");
@@ -1392,7 +1454,7 @@ function ResultForm({
         event.preventDefault();
         setIsSaving(true);
         setMessage("");
-        recordCollegiumInitiativeResult(initiative.id, {
+        api.recordCollegiumInitiativeResult(initiative.id, {
           revision: initiative.revision,
           description: description.trim(),
           // Facts carry the amount; keep an older recorded value unchanged.
@@ -1467,6 +1529,7 @@ function CommentsSection({
   onChanged: () => void;
   onShowToast: ShowToast;
 }) {
+  const { api } = useInitiativeContour();
   const { initiative, comments, canComment, canResolveComments } = detail;
   const [kind, setKind] = useState<CollegiumCommentKind>("comment");
   const [text, setText] = useState("");
@@ -1518,7 +1581,7 @@ function CommentsSection({
                   disabled={isSaving}
                   type="button"
                   onClick={() => void run(
-                    () => resolveCollegiumInitiativeComment(initiative.id, comment.id),
+                    () => api.resolveCollegiumInitiativeComment(initiative.id, comment.id),
                     "Отмечено устранённым",
                   )}
                 >
@@ -1540,7 +1603,7 @@ function CommentsSection({
               return;
             }
             void run(
-              () => commentCollegiumInitiative(initiative.id, { kind, text: text.trim() }),
+              () => api.commentCollegiumInitiative(initiative.id, { kind, text: text.trim() }),
               "Комментарий добавлен",
             ).then((saved) => {
               if (saved) setText("");
@@ -1590,8 +1653,11 @@ function CommentsSection({
 }
 
 /** Значение поля карточки для просмотра и сравнения версий. */
-function changedFieldLabel(field: CollegiumInitiativeRevision["changedFields"][number]) {
-  return field === "passport" ? "Полный паспорт" : collegiumInitiativeFieldLabels[field];
+function changedFieldLabel(
+  labels: InitiativeContourLabels,
+  field: CollegiumInitiativeRevision["changedFields"][number],
+) {
+  return field === "passport" ? "Полный паспорт" : labels.fields[field];
 }
 
 /** Паспорт в сравнении версий — сводка заполненности; разделы видны в карточке. */
@@ -1684,6 +1750,7 @@ function InitiativeForm({
   onCancel: () => void;
   onSaved: (initiative: CollegiumInitiative, created: boolean) => void;
 }) {
+  const { api, contour, labels } = useInitiativeContour();
   const detail = useInitiativeDetail(id, 0);
   const [form, setForm] = useState<FormState>(() => createEmptyForm());
   const [reason, setReason] = useState("");
@@ -1727,7 +1794,7 @@ function InitiativeForm({
     setIsSaving(true);
     setMessage("");
     try {
-      const initiative = await saveCollegiumInitiative(id, {
+      const initiative = await api.saveCollegiumInitiative(id, {
         card: { ...form, risks: form.risks.filter((risk) => risk.text.trim() !== "") },
         ...(loaded === undefined ? {} : { revision: loaded.initiative.revision }),
         ...(reason.trim() === "" ? {} : { reason: reason.trim() }),
@@ -1746,7 +1813,7 @@ function InitiativeForm({
 
   const text = (field: keyof FormState, options: { long?: boolean; maxLength?: number } = {}) => (
     <label className={`collegium-field${options.long ? " collegium-field-wide" : ""}`}>
-      <span>{collegiumInitiativeFieldLabels[field]}</span>
+      <span>{labels.fields[field]}</span>
       {options.long ? (
         <textarea
           disabled={isSaving}
@@ -1774,7 +1841,7 @@ function InitiativeForm({
 
   const amount = (field: "expectedEffectAmount" | "oneTimeCostAmount" | "recurringCostAmount" | "capexAmount") => (
     <label className="collegium-field">
-      <span>{collegiumInitiativeFieldLabels[field]}</span>
+      <span>{labels.fields[field]}</span>
       <input
         disabled={isSaving}
         inputMode="decimal"
@@ -1798,7 +1865,7 @@ function InitiativeForm({
       : assignable;
     return (
       <label className="collegium-field">
-        <span>{collegiumInitiativeFieldLabels[field]}</span>
+        <span>{labels.fields[field]}</span>
         <select
           // Роли раздаёт член Коллегии; временная роль этого права не даёт (сервер тоже не примет).
           disabled={isSaving || (field !== "initiatorId" && !data.permissions.canParticipate)}
@@ -1828,8 +1895,7 @@ function InitiativeForm({
           <span className="eyebrow">{loaded?.initiative.number ?? "Новая инициатива"}</span>
           <h3>{id === undefined ? "Экспресс-карта идеи" : "Изменение карточки"}</h3>
           <p className="collegium-note">
-            Черновик сохраняется с одним наименованием. Остальные поля понадобятся
-            для вынесения идеи на Коллегию.
+            {`Черновик сохраняется с одним наименованием. Остальные поля понадобятся для вынесения идеи ${contour.terms.submitTarget}.`}
           </p>
         </div>
       </header>
@@ -1838,7 +1904,7 @@ function InitiativeForm({
         {text("title")}
         {data.permissions.canManage ? personSelect("initiatorId") : null}
         <label className="collegium-field">
-          <span>{collegiumInitiativeFieldLabels.directionCode}</span>
+          <span>{labels.fields.directionCode}</span>
           <select
             disabled={isSaving}
             value={form.directionCode}
@@ -1858,7 +1924,7 @@ function InitiativeForm({
           </select>
         </label>
         <fieldset className="collegium-field collegium-field-wide collegium-checkbox-group">
-          <legend>{collegiumInitiativeFieldLabels.effectTypeCodes}</legend>
+          <legend>{labels.fields.effectTypeCodes}</legend>
           {data.reference.effect_type
             .filter((option) => option.archived !== true || saved?.effectTypeCodes.includes(option.code))
             .map((option) => (
@@ -1895,7 +1961,7 @@ function InitiativeForm({
       <FormSection title="Эффект">
         {amount("expectedEffectAmount")}
         <label className="collegium-field">
-          <span>{collegiumInitiativeFieldLabels.expectedEffectPeriod}</span>
+          <span>{labels.fields.expectedEffectPeriod}</span>
           <select
             disabled={isSaving}
             value={form.expectedEffectPeriod}
@@ -1923,7 +1989,7 @@ function InitiativeForm({
       <FormSection title="Ресурсы">
         {amount("oneTimeCostAmount")}
         <label className="collegium-field">
-          <span>{collegiumInitiativeFieldLabels.oneTimeCostVat}</span>
+          <span>{labels.fields.oneTimeCostVat}</span>
           <select
             disabled={isSaving}
             value={form.oneTimeCostVat}
@@ -1941,7 +2007,7 @@ function InitiativeForm({
         {text("oneTimeCostSource")}
         {amount("recurringCostAmount")}
         <label className="collegium-field">
-          <span>{collegiumInitiativeFieldLabels.recurringCostPeriod}</span>
+          <span>{labels.fields.recurringCostPeriod}</span>
           <select
             disabled={isSaving}
             value={form.recurringCostPeriod}
@@ -1967,7 +2033,7 @@ function InitiativeForm({
         {personSelect("effectControllerId")}
         {(["plannedStart", "plannedResult"] as const).map((field) => (
           <label className="collegium-field" key={field}>
-            <span>{collegiumInitiativeFieldLabels[field]}</span>
+            <span>{labels.fields[field]}</span>
             <input
               disabled={isSaving}
               type="date"
@@ -2024,7 +2090,7 @@ function InitiativeForm({
           );
         })}
         <label className="collegium-field">
-          <span>{collegiumInitiativeFieldLabels.requestedDecision}</span>
+          <span>{labels.fields.requestedDecision}</span>
           <select
             disabled={isSaving}
             value={form.requestedDecision}
@@ -2041,7 +2107,7 @@ function InitiativeForm({
         </label>
         {(["changesTechnology", "newProductOrMarket", "boardDecisionRequired"] as const).map((field) => (
           <label className="collegium-field" key={field}>
-            <span>{collegiumInitiativeFieldLabels[field]}</span>
+            <span>{labels.fields[field]}</span>
             <select
               disabled={isSaving}
               value={form[field]}
@@ -2117,6 +2183,7 @@ function PassportFormView({ id, reference, onCancel, onSaved }: {
 }
 
 function useInitiativeDetail(id: string | undefined, refreshVersion: number) {
+  const { api } = useInitiativeContour();
   const [state, setState] = useState<LoadState<CollegiumInitiativeDetailResponse>>({
     status: "loading",
   });
@@ -2124,7 +2191,7 @@ function useInitiativeDetail(id: string | undefined, refreshVersion: number) {
     if (id === undefined) return;
     const controller = new AbortController();
     setState({ status: "loading" });
-    requestCollegiumInitiative(id, controller.signal).then(
+    api.requestCollegiumInitiative(id, controller.signal).then(
       (data) => setState({ status: "ready", data }),
       (error: unknown) => {
         if (controller.signal.aborted) return;

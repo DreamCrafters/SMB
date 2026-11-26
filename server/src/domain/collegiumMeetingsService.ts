@@ -5,7 +5,10 @@ import {
   collegiumAttachmentLimits,
   collegiumDecisionLabels,
   collegiumInitiativeRoleFields,
-  collegiumInitiativeStatusLabels,
+  initiativeContourLabels,
+  readInitiativeContour,
+  type InitiativeContour,
+  type InitiativeContourId,
   collegiumMeetingDecisionStatuses,
   type CollegiumAttachment,
   type CollegiumInitiative,
@@ -15,6 +18,7 @@ import {
   type CollegiumMeetingItem,
   type CollegiumMeetingListResponse,
 } from "../contracts/collegiumInitiatives.js";
+import type { AuditEventAction } from "../contracts/audit.js";
 import type { DatabaseTransactionRunner } from "../db/transactionContext.js";
 import type { AuditRepository } from "../repositories/auditRepository.js";
 import type { CollegiumInitiativesRepository } from "../repositories/collegiumInitiativesRepository.js";
@@ -25,7 +29,7 @@ import {
   readCollegiumAttachmentFileName,
   readCollegiumAttachmentLink,
 } from "./collegiumAttachment.js";
-import { collegiumInitiativePermissions, CollegiumInitiativeError } from "./collegiumInitiative.js";
+import { assertInitiativeContourSources, collegiumInitiativePermissions, CollegiumInitiativeError } from "./collegiumInitiative.js";
 import { recordCollegiumInitiativeEvent } from "./collegiumInitiativeEvents.js";
 import {
   buildAgendaNotification,
@@ -50,19 +54,11 @@ import {
   readCollegiumRevisionRequest,
 } from "./collegiumMeeting.js";
 
-type MeetingAuditAction =
-  | "collegium_meeting.create"
-  | "collegium_meeting.update"
-  | "collegium_meeting.agenda"
-  | "collegium_meeting.decision"
-  | "collegium_meeting.protocol_update"
-  | "collegium_meeting.protocol_approve"
-  | "collegium_meeting.cancel"
-  | "collegium_meeting.attachment_add"
-  | "collegium_meeting.attachment_delete";
+/** Коды журнала действий заседаний контура: префикс контура плюс операция. */
+type MeetingAuditAction = Extract<AuditEventAction, `${InitiativeContour["auditPrefixes"]["meeting"]}.${string}`>;
 
 /**
- * Заседания Коллегии. Порядок блокировок: заседание → инициативы (по id) →
+ * Заседания контура инициатив. Порядок блокировок: заседание → инициативы (по id) →
  * аккаунты. Решения вопросов — проекты; к инициативам их применяет только
  * утверждение протокола председателем одной транзакцией.
  */
@@ -75,20 +71,27 @@ export function createCollegiumMeetingsService({
 }: {
   repository: CollegiumInitiativesRepository;
   /** Пороги ТЗ 7.2 для требования полного паспорта. */
-  settings?: { readSettings(): Promise<CollegiumSettingsInput> };
+  settings?: { contourId?: InitiativeContourId; readSettings(): Promise<CollegiumSettingsInput> };
   transaction: DatabaseTransactionRunner;
   audit: AuditRepository;
   now?: () => Date;
 }) {
+  // Контур (задача 153) берётся из репозитория: права, номера, коды журнала и тексты — его.
+  const { contourId } = repository;
+  assertInitiativeContourSources(contourId, { settings });
+  const contour = readInitiativeContour(contourId);
+  const { bodyGenitive } = contour.terms;
+  const labels = initiativeContourLabels[contourId];
+  const meetingAction = (suffix: string) => `${contour.auditPrefixes.meeting}.${suffix}` as MeetingAuditAction;
   const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow" }).format(now());
   const moscowYear = () => Number(
     new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Moscow", year: "numeric" }).format(now()),
   );
 
   function requireView(profile: ServerUserProfile) {
-    const permissions = collegiumInitiativePermissions(profile);
+    const permissions = collegiumInitiativePermissions(contourId, profile);
     if (!permissions.canView) {
-      throw new CollegiumInitiativeError("Заседания Коллегии недоступны.", 403);
+      throw new CollegiumInitiativeError(`Заседания ${bodyGenitive} недоступны.`, 403);
     }
     return permissions;
   }
@@ -96,7 +99,7 @@ export function createCollegiumMeetingsService({
   function requireManage(profile: ServerUserProfile) {
     const permissions = requireView(profile);
     if (!permissions.canManage) {
-      throw new CollegiumInitiativeError("Заседания ведёт секретарь или председатель Коллегии.", 403);
+      throw new CollegiumInitiativeError(`Заседания ведёт секретарь или председатель ${bodyGenitive}.`, 403);
     }
     return permissions;
   }
@@ -166,7 +169,7 @@ export function createCollegiumMeetingsService({
       action,
       summary,
       details: [{ label: "Заседание", value: meeting.number }, ...details],
-      targetType: "collegium_meeting",
+      targetType: contour.auditPrefixes.meeting,
       targetId: meeting.id,
     });
   }
@@ -210,6 +213,8 @@ export function createCollegiumMeetingsService({
   }
 
   return {
+    contourId,
+
     async list(profile: ServerUserProfile): Promise<CollegiumMeetingListResponse> {
       const permissions = requireView(profile);
       const meetings = await repository.listMeetings();
@@ -263,7 +268,7 @@ export function createCollegiumMeetingsService({
         const meeting: CollegiumMeeting = {
           ...details,
           id: randomUUID(),
-          number: `КЗ-${moscowYear()}-${String(sequence).padStart(2, "0")}`,
+          number: `${contour.numberPrefixes.meeting}-${moscowYear()}-${String(sequence).padStart(2, "0")}`,
           status: "planned",
           revision: 1,
           items: [],
@@ -273,7 +278,7 @@ export function createCollegiumMeetingsService({
           updatedAt: createdAt,
         };
         await repository.insertMeeting(meeting);
-        await recordAudit(profile, "collegium_meeting.create", meeting, `Создано заседание ${meeting.number}`);
+        await recordAudit(profile, meetingAction("create"), meeting, `Создано заседание ${meeting.number}`);
         return meeting;
       });
     },
@@ -289,7 +294,7 @@ export function createCollegiumMeetingsService({
         const meeting = await requirePlannedMeeting(profile, id, expected);
         await verifyPeople([...details.participantIds, ...details.absentIds]);
         const updated = await saveMeeting(meeting, { ...details, ...nextAgendaVersion(meeting) });
-        await recordAudit(profile, "collegium_meeting.update", updated, `Изменены реквизиты заседания ${meeting.number}`);
+        await recordAudit(profile, meetingAction("update"), updated, `Изменены реквизиты заседания ${meeting.number}`);
         return updated;
       });
     },
@@ -308,7 +313,7 @@ export function createCollegiumMeetingsService({
             people.set(accountId, await repository.readPerson(accountId, true));
           }
         }
-        const gaps = listCollegiumAdmissionGaps(initiative.card, people);
+        const gaps = listCollegiumAdmissionGaps(contourId, initiative.card, people);
         if (gaps.length > 0) {
           throw new CollegiumInitiativeError(`Не заполнены обязательные данные: ${gaps.join("; ")}.`);
         }
@@ -318,6 +323,7 @@ export function createCollegiumMeetingsService({
         ]);
         const economics = calculateCollegiumEconomics(initiative.card, moduleSettings.discountRatePercent).economics;
         const passportGaps = listCollegiumPassportGaps(
+          contourId,
           initiative,
           listCollegiumPassportReasons(initiative, moduleSettings, reference),
           economics,
@@ -356,11 +362,11 @@ export function createCollegiumMeetingsService({
         });
         await recordAudit(
           profile,
-          "collegium_meeting.agenda",
+          meetingAction("agenda"),
           updated,
           `В повестку ${meeting.number} включена инициатива ${initiative.number}`,
         );
-        outbox?.push(buildAgendaNotification(initiative, updated, request.speakerId, profile.userId));
+        outbox?.push(buildAgendaNotification(contourId, initiative, updated, request.speakerId, profile.userId));
         return updated;
       });
     },
@@ -382,7 +388,7 @@ export function createCollegiumMeetingsService({
         await releaseInitiative(profile, item, "remove_from_agenda", comment, at);
         await recordAudit(
           profile,
-          "collegium_meeting.agenda",
+          meetingAction("agenda"),
           updated,
           `С повестки ${meeting.number} снята инициатива ${item.initiativeNumber}`,
         );
@@ -417,7 +423,7 @@ export function createCollegiumMeetingsService({
         });
         await recordAudit(
           profile,
-          "collegium_meeting.agenda",
+          meetingAction("agenda"),
           updated,
           `Начато обсуждение инициативы ${item.initiativeNumber}`,
         );
@@ -431,7 +437,7 @@ export function createCollegiumMeetingsService({
         : {};
       const { revision, ...decisionInput } = record;
       const expected = readCollegiumMeetingRevision({ revision });
-      const decision = readCollegiumItemDecision(decisionInput, today());
+      const decision = readCollegiumItemDecision(contourId, decisionInput, today());
       return transaction.run(async () => {
         const meeting = await requirePlannedMeeting(profile, id, expected);
         const item = findItem(meeting, itemId);
@@ -445,7 +451,7 @@ export function createCollegiumMeetingsService({
         });
         await recordAudit(
           profile,
-          "collegium_meeting.decision",
+          meetingAction("decision"),
           updated,
           `Проект решения по инициативе ${item.initiativeNumber}`,
           [{ label: "Решение", value: collegiumDecisionLabels[decision.decision] }],
@@ -459,14 +465,14 @@ export function createCollegiumMeetingsService({
       return transaction.run(async () => {
         const meeting = await requirePlannedMeeting(profile, id, revision);
         const { name } = await namesOf();
-        const text = buildCollegiumProtocolDraft(meeting, name);
+        const text = buildCollegiumProtocolDraft(contourId, meeting, name);
         if (text.length > maxCollegiumProtocolLength) {
           throw new CollegiumInitiativeError("Проект протокола слишком длинный: сократите повестку или решения.", 409);
         }
         const updated = await saveMeeting(meeting, {
           protocol: { text, agendaVersion: meeting.agendaVersion ?? 0 },
         });
-        await recordAudit(profile, "collegium_meeting.protocol_update", updated, `Сформирован проект протокола ${meeting.number}`);
+        await recordAudit(profile, meetingAction("protocol_update"), updated, `Сформирован проект протокола ${meeting.number}`);
         return updated;
       });
     },
@@ -478,7 +484,7 @@ export function createCollegiumMeetingsService({
         const updated = await saveMeeting(meeting, {
           protocol: { ...meeting.protocol, text },
         });
-        await recordAudit(profile, "collegium_meeting.protocol_update", updated, `Изменён проект протокола ${meeting.number}`);
+        await recordAudit(profile, meetingAction("protocol_update"), updated, `Изменён проект протокола ${meeting.number}`);
         return updated;
       });
     },
@@ -489,8 +495,8 @@ export function createCollegiumMeetingsService({
      */
     async approveProtocol(profile: ServerUserProfile, id: string, body: unknown, outbox?: CollegiumOutbox) {
       const revision = readCollegiumMeetingRevision(body);
-      if (!collegiumInitiativePermissions(profile).canApprove) {
-        throw new CollegiumInitiativeError("Протокол утверждает председатель Коллегии.", 403);
+      if (!collegiumInitiativePermissions(contourId, profile).canApprove) {
+        throw new CollegiumInitiativeError(`Протокол утверждает председатель ${bodyGenitive}.`, 403);
       }
       return transaction.run(async () => {
         const meeting = await requirePlannedMeeting(profile, id, revision);
@@ -523,7 +529,7 @@ export function createCollegiumMeetingsService({
           const initiative = await lockAgendaInitiative(item);
           if (initiative.status !== "in_discussion") {
             throw new CollegiumInitiativeError(
-              `Инициатива ${item.initiativeNumber} сейчас «${collegiumInitiativeStatusLabels[initiative.status]}», а не «На обсуждении».`,
+              `Инициатива ${item.initiativeNumber} сейчас «${labels.statuses[initiative.status]}», а не «На обсуждении».`,
               409,
             );
           }
@@ -587,12 +593,12 @@ export function createCollegiumMeetingsService({
         });
         await recordAudit(
           profile,
-          "collegium_meeting.protocol_approve",
+          meetingAction("protocol_approve"),
           updated,
           `Утверждён протокол ${meeting.number}`,
           [{ label: "Вопросов", value: String(items.length) }],
         );
-        outbox?.push(...buildProtocolNotifications(updated, profile.userId));
+        outbox?.push(...buildProtocolNotifications(contourId, updated, profile.userId));
         return updated;
       });
     },
@@ -610,7 +616,7 @@ export function createCollegiumMeetingsService({
         for (const item of items) {
           await releaseInitiative(profile, item, "meeting_cancelled", comment, at);
         }
-        await recordAudit(profile, "collegium_meeting.cancel", updated, `Отменено заседание ${meeting.number}`, [
+        await recordAudit(profile, meetingAction("cancel"), updated, `Отменено заседание ${meeting.number}`, [
           { label: "Причина", value: comment },
         ]);
         return updated;
@@ -664,7 +670,7 @@ export function createCollegiumMeetingsService({
           { ...attachment, createdByUserId: profile.userId },
           content,
         );
-        await recordAudit(profile, "collegium_meeting.attachment_add", meeting, `Приложен файл к заседанию ${meeting.number}`, [
+        await recordAudit(profile, meetingAction("attachment_add"), meeting, `Приложен файл к заседанию ${meeting.number}`, [
           { label: "Файл", value: fileName },
         ]);
         return attachment;
@@ -692,7 +698,7 @@ export function createCollegiumMeetingsService({
           { type: "meeting", id },
           { ...attachment, createdByUserId: profile.userId },
         );
-        await recordAudit(profile, "collegium_meeting.attachment_add", meeting, `Приложена ссылка к заседанию ${meeting.number}`, [
+        await recordAudit(profile, meetingAction("attachment_add"), meeting, `Приложена ссылка к заседанию ${meeting.number}`, [
           { label: "Ссылка", value: link.label },
         ]);
         return attachment;
@@ -724,7 +730,7 @@ export function createCollegiumMeetingsService({
         const attachment = await repository.readAttachment({ type: "meeting", id }, attachmentId, true);
         if (attachment === undefined) throw new CollegiumInitiativeError("Материал не найден.", 404);
         await repository.deleteAttachment({ type: "meeting", id }, attachmentId, now(), profile.displayName);
-        await recordAudit(profile, "collegium_meeting.attachment_delete", meeting, `Удалён материал заседания ${meeting.number}`, [
+        await recordAudit(profile, meetingAction("attachment_delete"), meeting, `Удалён материал заседания ${meeting.number}`, [
           { label: "Материал", value: attachment.label },
         ]);
       });

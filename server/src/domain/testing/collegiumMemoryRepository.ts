@@ -1,4 +1,5 @@
 import type {
+  InitiativeContourId,
   CollegiumAttachment,
   CollegiumInitiative,
   CollegiumInitiativeComment,
@@ -14,9 +15,12 @@ import { CollegiumInitiativeError } from "../collegiumInitiative.js";
 export function createCollegiumMemoryRepository({
   reference,
   people,
+  contourId = "collegium",
 }: {
   reference: CollegiumReference;
   people: CollegiumPerson[];
+  /** Контур по умолчанию допустим только в тестовых фабриках (задача 153). */
+  contourId?: InitiativeContourId;
 }) {
   const initiatives = new Map<string, CollegiumInitiative>();
   const meetings = new Map<string, CollegiumMeeting>();
@@ -30,6 +34,7 @@ export function createCollegiumMemoryRepository({
   }>();
   const counters = new Map<string, number>();
   const repository = {
+    contourId,
     async listReference() { return reference; },
     async listPeople() { return people; },
     async readPerson(accountId: string) {

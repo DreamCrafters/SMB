@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import {
   collegiumReferenceKindLabels,
   collegiumReferenceKinds,
+  readInitiativeContour,
+  type InitiativeContour,
   type CollegiumReferenceKind,
   type CollegiumSettingsInput,
   type CollegiumSettingsResponse,
@@ -16,6 +18,12 @@ import {
   collegiumInitiativePermissions,
   readCollegiumAmount,
 } from "./collegiumInitiative.js";
+
+/** Коды журнала действий контура: префикс настроек или справочника плюс операция. */
+type SettingsAuditAction = Extract<
+  AuditEventAction,
+  `${InitiativeContour["auditPrefixes"]["settings"]}.${string}` | `${InitiativeContour["auditPrefixes"]["reference"]}.${string}`
+>;
 
 const maxLabelLength = 160;
 const maxUnitLength = 40;
@@ -112,23 +120,29 @@ export function createCollegiumSettingsService({
   audit: AuditRepository;
   now?: () => Date;
 }) {
+  // Контур (задача 153) берётся из репозитория: права, коды журнала и тексты — его.
+  const { contourId } = repository;
+  const contour = readInitiativeContour(contourId);
+  const { bodyGenitive } = contour.terms;
+
   function requireManage(profile: ServerUserProfile) {
-    const permissions = collegiumInitiativePermissions(profile);
+    const permissions = collegiumInitiativePermissions(contourId, profile);
     if (!permissions.canManage) {
-      throw new CollegiumInitiativeError("Настройки Коллегии доступны секретарю и председателю.", 403);
+      throw new CollegiumInitiativeError(`Настройки ${bodyGenitive} доступны секретарю и председателю.`, 403);
     }
     return permissions;
   }
 
   function requireApprove(profile: ServerUserProfile) {
     if (!requireManage(profile).canApprove) {
-      throw new CollegiumInitiativeError("Пороги и значимость рисков меняет председатель Коллегии.", 403);
+      throw new CollegiumInitiativeError(`Пороги и значимость рисков меняет председатель ${bodyGenitive}.`, 403);
     }
   }
 
   function record(
     profile: ServerUserProfile,
-    action: Extract<AuditEventAction, `collegium_settings.${string}` | `collegium_reference.${string}`>,
+    area: "settings" | "reference",
+    operation: "update" | "create",
     summary: string,
     details: Array<{ label: string; value: string }>,
     targetId: string,
@@ -141,10 +155,10 @@ export function createCollegiumSettingsService({
         positionDisplayName: profile.activeAccess.positionDisplayName,
       },
       category: "data_change",
-      action,
+      action: `${contour.auditPrefixes[area]}.${operation}` as SettingsAuditAction,
       summary,
       details,
-      targetType: "collegium_settings",
+      targetType: contour.auditPrefixes.settings,
       targetId,
     });
   }
@@ -157,6 +171,8 @@ export function createCollegiumSettingsService({
   }
 
   return {
+    contourId,
+
     async read(profile: ServerUserProfile): Promise<CollegiumSettingsResponse> {
       const permissions = requireManage(profile);
       const [settings, reference] = await Promise.all([repository.readSettings(), repository.listReference()]);
@@ -185,7 +201,7 @@ export function createCollegiumSettingsService({
         if (!await repository.updateSettings(current.revision, next, profile.displayName, now())) {
           throw new CollegiumInitiativeError("Настройки уже изменены. Обновите страницу.", 409);
         }
-        await record(profile, "collegium_settings.update", "Изменены настройки Инициатив Коллегии", changes, "settings");
+        await record(profile, "settings", "update", `Изменены настройки Инициатив ${bodyGenitive}`, changes, "settings");
         return repository.readSettings();
       });
     },
@@ -208,7 +224,7 @@ export function createCollegiumSettingsService({
         }
         const code = randomUUID();
         await repository.insertReference(kind, code, label, unit);
-        await record(profile, "collegium_reference.create", "Добавлено значение справочника Коллегии", [
+        await record(profile, "reference", "create", `Добавлено значение справочника ${bodyGenitive}`, [
           { label: "Справочник", value: collegiumReferenceKindLabels[kind] },
           { label: "Значение", value: unit === "" ? label : `${label}, ${unit}` },
         ], `${kind}:${code}`);
@@ -225,7 +241,7 @@ export function createCollegiumSettingsService({
           throw new CollegiumInitiativeError("Значимость задаётся только уровню риска.");
         }
         if (!permissions.canApprove) {
-          throw new CollegiumInitiativeError("Значимость уровней риска меняет председатель Коллегии.", 403);
+          throw new CollegiumInitiativeError(`Значимость уровней риска меняет председатель ${bodyGenitive}.`, 403);
         }
       }
       if (body.archived !== undefined && typeof body.archived !== "boolean") {
@@ -267,7 +283,7 @@ export function createCollegiumSettingsService({
         }
         if (details.length === 2) return repository.listReference();
         await repository.updateReference(kind, code, next);
-        await record(profile, "collegium_reference.update", "Изменено значение справочника Коллегии", details, `${kind}:${code}`);
+        await record(profile, "reference", "update", `Изменено значение справочника ${bodyGenitive}`, details, `${kind}:${code}`);
         return repository.listReference();
       });
     },

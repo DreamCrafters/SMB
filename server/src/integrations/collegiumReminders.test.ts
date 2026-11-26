@@ -17,6 +17,7 @@ test("collegium reminder runner claims each delivery once and respects viewers",
   } as unknown as CollegiumInitiative;
   const runner = createCollegiumReminderRunner({
     repository: {
+      contourId: "collegium",
       async list() { return [initiative]; },
       async listMeetings() { return []; },
       async listUserIdsWithCapability(capability: string) {

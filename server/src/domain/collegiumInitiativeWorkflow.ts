@@ -3,8 +3,10 @@ import {
   collegiumEffectPeriods,
   collegiumResultConclusions,
   collegiumInitiativeActions,
-  collegiumInitiativeFieldLabels,
   collegiumInitiativeRoleFields,
+  initiativeContourLabels,
+  type InitiativeContourId,
+  type InitiativeContourLabels,
   type CollegiumInitiative,
   type CollegiumInitiativeAction,
   type CollegiumInitiativeActionRequest,
@@ -29,61 +31,69 @@ const maxActionCommentLength = 2000;
 const maxRemarks = 20;
 const maxRemarkLength = 1000;
 
-/** Пары «заполненность → подпись» фильтра допуска к Коллегии (ТЗ 7.1). */
-const admissionTextRequirements: ReadonlyArray<{
+type AdmissionRequirement = {
   label: string;
   isFilled: (card: CollegiumInitiativeCard) => boolean;
-}> = [
-  { label: collegiumInitiativeFieldLabels.problem, isFilled: (card) => card.problem !== "" },
-  {
-    label: "Базовая линия и её период",
-    isFilled: (card) => card.baselineValue !== "" && card.baselinePeriod !== "",
-  },
-  { label: collegiumInitiativeFieldLabels.baselineSource, isFilled: (card) => card.baselineSource !== "" },
-  { label: collegiumInitiativeFieldLabels.solution, isFilled: (card) => card.solution !== "" },
-  {
-    label: "Ожидаемый эффект: сумма, период и вид",
-    isFilled: (card) =>
-      card.expectedEffectAmount !== "" &&
-      (collegiumEffectPeriods as readonly string[]).includes(card.expectedEffectPeriod) &&
-      card.expectedEffectKind !== "",
-  },
-  { label: collegiumInitiativeFieldLabels.effectMethod, isFilled: (card) => card.effectMethod !== "" },
-  // An explicit zero is a filled resource plan.
-  { label: collegiumInitiativeFieldLabels.oneTimeCostAmount, isFilled: (card) => card.oneTimeCostAmount !== "" },
-  { label: collegiumInitiativeFieldLabels.recurringCostAmount, isFilled: (card) => card.recurringCostAmount !== "" },
-  { label: collegiumInitiativeFieldLabels.capexAmount, isFilled: (card) => card.capexAmount !== "" },
-  { label: collegiumInitiativeFieldLabels.internalResources, isFilled: (card) => card.internalResources !== "" },
-  {
-    label: "Срок реализации: плановые даты начала и результата",
-    isFilled: (card) => card.plannedStart !== "" && card.plannedResult !== "",
-  },
-  { label: collegiumInitiativeFieldLabels.kpiCriterion, isFilled: (card) => card.kpiCriterion !== "" },
-  { label: collegiumInitiativeFieldLabels.kpiSource, isFilled: (card) => card.kpiSource !== "" },
-  {
-    label: "Ключевые риски с уровнем",
-    isFilled: (card) => card.risks.length > 0 && card.risks.every((risk) => risk.levelCode !== ""),
-  },
-  { label: collegiumInitiativeFieldLabels.requestedDecision, isFilled: (card) => card.requestedDecision !== "" },
-  { label: collegiumInitiativeFieldLabels.changesTechnology, isFilled: (card) => card.changesTechnology !== "" },
-  { label: collegiumInitiativeFieldLabels.newProductOrMarket, isFilled: (card) => card.newProductOrMarket !== "" },
-  { label: collegiumInitiativeFieldLabels.boardDecisionRequired, isFilled: (card) => card.boardDecisionRequired !== "" },
-];
+};
+
+/** Пары «заполненность → подпись» фильтра допуска к рассмотрению (ТЗ 7.1); подписи — контура. */
+function admissionTextRequirements(
+  fields: InitiativeContourLabels["fields"],
+): readonly AdmissionRequirement[] {
+  return [
+    { label: fields.problem, isFilled: (card) => card.problem !== "" },
+    {
+      label: "Базовая линия и её период",
+      isFilled: (card) => card.baselineValue !== "" && card.baselinePeriod !== "",
+    },
+    { label: fields.baselineSource, isFilled: (card) => card.baselineSource !== "" },
+    { label: fields.solution, isFilled: (card) => card.solution !== "" },
+    {
+      label: "Ожидаемый эффект: сумма, период и вид",
+      isFilled: (card) =>
+        card.expectedEffectAmount !== "" &&
+        (collegiumEffectPeriods as readonly string[]).includes(card.expectedEffectPeriod) &&
+        card.expectedEffectKind !== "",
+    },
+    { label: fields.effectMethod, isFilled: (card) => card.effectMethod !== "" },
+    // An explicit zero is a filled resource plan.
+    { label: fields.oneTimeCostAmount, isFilled: (card) => card.oneTimeCostAmount !== "" },
+    { label: fields.recurringCostAmount, isFilled: (card) => card.recurringCostAmount !== "" },
+    { label: fields.capexAmount, isFilled: (card) => card.capexAmount !== "" },
+    { label: fields.internalResources, isFilled: (card) => card.internalResources !== "" },
+    {
+      label: "Срок реализации: плановые даты начала и результата",
+      isFilled: (card) => card.plannedStart !== "" && card.plannedResult !== "",
+    },
+    { label: fields.kpiCriterion, isFilled: (card) => card.kpiCriterion !== "" },
+    { label: fields.kpiSource, isFilled: (card) => card.kpiSource !== "" },
+    {
+      label: "Ключевые риски с уровнем",
+      isFilled: (card) => card.risks.length > 0 && card.risks.every((risk) => risk.levelCode !== ""),
+    },
+    { label: fields.requestedDecision, isFilled: (card) => card.requestedDecision !== "" },
+    { label: fields.changesTechnology, isFilled: (card) => card.changesTechnology !== "" },
+    { label: fields.newProductOrMarket, isFilled: (card) => card.newProductOrMarket !== "" },
+    { label: fields.boardDecisionRequired, isFilled: (card) => card.boardDecisionRequired !== "" },
+  ];
+}
 
 /**
  * Подписи незаполненного для допуска. Роли — действующие аккаунты с вкладкой
  * инициатив; контролёр эффекта не совпадает с исполнителем и владельцем.
  */
 export function listCollegiumAdmissionGaps(
+  contourId: InitiativeContourId,
   card: CollegiumInitiativeCard,
   people: ReadonlyMap<string, CollegiumPerson | undefined>,
 ): string[] {
-  const gaps = admissionTextRequirements
+  const fields = initiativeContourLabels[contourId].fields;
+  const gaps = admissionTextRequirements(fields)
     .filter(({ isFilled }) => !isFilled(card))
     .map(({ label }) => label);
   for (const field of collegiumInitiativeRoleFields) {
     const accountId = card[field];
-    const label = collegiumInitiativeFieldLabels[field];
+    const label = fields[field];
     if (accountId === "") {
       gaps.push(label);
       continue;

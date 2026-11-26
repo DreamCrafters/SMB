@@ -5,6 +5,9 @@ import type { AssignmentRegistryId, DirectorAssignment, DirectorAssignmentInput,
 import type { DirectorAssignmentsRepository } from "../repositories/directorAssignmentsRepository.js";
 import type { ServerUserProfile } from "./auth.js";
 import { createDirectorAssignmentsService, type AssignmentInitiativeLinks } from "./directorAssignmentsService.js";
+import { resolveInitiativeCapabilities, type CollegiumInitiative, type InitiativeContourId } from "../contracts/collegiumInitiatives.js";
+import { createCollegiumInitiativesService } from "./collegiumInitiativesService.js";
+import { createCollegiumMemoryRepository } from "./testing/collegiumMemoryRepository.js";
 
 function fixture(registryId: AssignmentRegistryId = "director", initiativeLinks?: AssignmentInitiativeLinks, events: string[] = []) {
   let records = new Map<string, DirectorAssignment>();
@@ -728,15 +731,88 @@ test("collegium assignments link an initiative once, after locking it before the
   assert.equal(events.some((event) => event.startsWith("lock-initiative")), false);
 });
 
-test("director assignments never accept an initiative link", async () => {
-  const director = fixture("director");
+test("both registries accept an initiative link only through their own contour port (задача 153)", async () => {
+  // Without the port of the registry's contour the link is refused, in either registry.
+  for (const registry of ["director", "collegium"] as const) {
+    const bare = fixture(registry);
+    await assert.rejects(
+      bare.service.save(bare.profile(registry === "director" ? "director" : "chair", true), { assignment: { ...bare.input, sourceInitiativeId: "initiative-1" }, comment: "x" }),
+      /недоступна/u,
+    );
+  }
+});
+
+test("director assignments link an initiative of the managers contour once, without protocol fields (задача 153)", async () => {
+  const events: string[] = [];
+  const links: AssignmentInitiativeLinks = {
+    async lockForAssignment(_profile, initiativeId) { events.push(`lock-initiative:${initiativeId}`); },
+    async recordAssignmentCreated(_profile, initiativeId, assignment) { events.push(`created:${initiativeId}:${assignment.number}`); },
+  };
+  const { service, profile, input } = fixture("director", links, events);
+  const manager = profile("director", true);
+  const linked = await service.save(manager, { assignment: { ...input, sourceInitiativeId: "initiative-1" }, comment: "По инициативе Управленцев" });
+  assert.equal(linked.sourceInitiativeId, "initiative-1");
+  assert.equal(linked.protocolNumber, undefined);
+  assert.deepEqual(events, ["lock-initiative:initiative-1", "lock-employee", "create", "created:initiative-1:1"]);
+  // The link is immutable, and the protocol fields stay unknown in the director registry.
   await assert.rejects(
-    director.service.save(director.profile("director", true), { assignment: { ...director.input, sourceInitiativeId: "initiative-1" }, comment: "x" }),
-    /Неизвестные поля/u,
+    service.save(manager, { assignment: { ...input, sourceInitiativeId: "initiative-2" }, comment: "x", revision: linked.revision }, linked.id),
+    /инициативу/u,
   );
-  const collegium = fixture("collegium");
+  await assert.rejects(service.save(manager, { assignment: { ...input, protocolNumber: "7" }, comment: "x" }), /Неизвестные поля/u);
+  // The link of the board assignment stays independent of the initiative link.
+  assert.equal(linked.sourceBoardAssignmentId, null);
+});
+
+/** Real initiatives service of one contour over memory storage; the assignment registry links through its port. */
+function initiativesOf(contourId: InitiativeContourId, status: CollegiumInitiative["status"]) {
+  const memory = createCollegiumMemoryRepository({ contourId, reference: { direction: [], effect_type: [], risk_level: [], site: [], kpi: [] }, people: [] });
+  const audit: string[] = [];
+  const service = createCollegiumInitiativesService({
+    repository: memory.repository,
+    transaction: { async run(operation) { return operation(); } },
+    audit: { async record(event) { audit.push(`${event.action}:${event.targetType}`); }, async listReport() { throw new Error("unused"); } },
+    now: () => new Date("2026-09-14T10:00:00Z"),
+  });
+  const initiative = {
+    id: "initiative-1", number: "ИУ-2026-0001", status, revision: 1, createdByUserId: "author", createdAt: "2026-09-01T00:00:00.000Z", updatedAt: "2026-09-01T00:00:00.000Z",
+    card: { title: "Идея", initiatorId: "", ownerId: "", executorId: "", executionControllerId: "", effectControllerId: "", risks: [] } as unknown as CollegiumInitiative["card"],
+    workflow: { submittedAt: "2026-09-02T00:00:00.000Z" },
+  } as CollegiumInitiative;
+  memory.initiatives.set(initiative.id, initiative);
+  return { service, memory, audit };
+}
+
+test("an assignment of the director registry starts an initiative of the managers contour; the collegium registry refuses it (задача 153)", async () => {
+  const managers = initiativesOf("managers", "approved_implementation");
+  const collegium = initiativesOf("collegium", "approved_implementation");
+  collegium.memory.initiatives.clear();
+  const director = fixture("director", managers.service.assignmentLinks);
+  const collegiumRegistry = fixture("collegium", collegium.service.assignmentLinks);
+
+  const manager = director.profile("director", true);
+  manager.activeAccess.navigationItems.push("business.manager_initiatives");
+  manager.activeAccess.capabilities.push(...resolveInitiativeCapabilities("managers", "view"));
+  const linked = await director.service.save(manager, { assignment: { ...director.input, sourceInitiativeId: "initiative-1" }, comment: "По инициативе Управленцев" });
+  assert.equal(linked.sourceInitiativeId, "initiative-1");
+  // The first assignment moves the initiative to «В реализации»; the contour's own audit codes are written.
+  assert.equal(managers.memory.initiatives.get("initiative-1")?.status, "in_progress");
+  assert.deepEqual(managers.audit, ["manager_initiative.transition:manager_initiative"]);
+
+  // The same id does not exist in the collegium contour: its registry never reaches the managers' data.
+  const chair = collegiumRegistry.profile("chair", true);
+  chair.activeAccess.navigationItems.push("business.collegium_initiatives");
+  chair.activeAccess.capabilities.push(...resolveInitiativeCapabilities("collegium", "view"));
   await assert.rejects(
-    collegium.service.save(collegium.profile("chair", true), { assignment: { ...collegium.input, sourceInitiativeId: "initiative-1" }, comment: "x" }),
-    /недоступна/u,
+    collegiumRegistry.service.save(chair, { assignment: { ...collegiumRegistry.input, sourceInitiativeId: "initiative-1" }, comment: "x" }),
+    (error: Error & { status?: number }) => error.status === 404 && /недоступна/u.test(error.message),
+  );
+  // Collegium rights do not open the managers' link either.
+  const outsider = director.profile("director", true);
+  outsider.activeAccess.navigationItems.push("business.collegium_initiatives");
+  outsider.activeAccess.capabilities.push(...resolveInitiativeCapabilities("collegium", "chair"));
+  await assert.rejects(
+    director.service.save(outsider, { assignment: { ...director.input, sourceInitiativeId: "initiative-1" }, comment: "x" }),
+    (error: Error & { status?: number }) => error.status === 403 && /Инициативы Управленцев недоступны/u.test(error.message),
   );
 });

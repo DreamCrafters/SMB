@@ -124,7 +124,7 @@ test("admin positions service lists and creates positions without a base cabinet
     capabilities: ["business.view_dashboard", "business.view_dispatcher_feed"],
     boardAssignmentAccess: "none",
     railwayWagonAccess: "none",
-    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: true,
     isProtected: false,
     hasAdminRights: false,
@@ -149,7 +149,7 @@ test("admin positions service lists and creates positions without a base cabinet
     navigationItems: ["business.overview", "business.dispatcher_form"],
     boardAssignmentAccess: "none",
     railwayWagonAccess: "none",
-    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: true,
   }, { baseUrl: "http://api.test" });
 
@@ -162,9 +162,42 @@ test("admin positions service lists and creates positions without a base cabinet
     navigationItems: ["business.overview", "business.dispatcher_form"],
     boardAssignmentAccess: "none",
     railwayWagonAccess: "none",
-    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: true,
   });
+});
+
+test("admin positions service rejects a position without the managers initiative level (задача 153)", async () => {
+  const position = {
+    id: "position-chief-engineer",
+    displayName: "Главный инженер",
+    accountType: "business_owner",
+    navigationItems: ["business.manager_initiatives"],
+    capabilities: ["business.view_manager_initiatives"],
+    boardAssignmentAccess: "none",
+    railwayWagonAccess: "none",
+    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "view",
+    showOverviewVisitors: false,
+    isProtected: false,
+    hasAdminRights: false,
+    usageCount: 0,
+    createdAt: "2026-07-12T00:00:00.000Z",
+  };
+  const respond = (value) => {
+    globalThis.fetch = async () => jsonResponse({
+      positions: [value], canAssignAdminNavigation: false, canManageProtectedPositions: false,
+    });
+  };
+
+  respond(position);
+  const list = await requestAdminPositions({ baseUrl: "http://api.test" });
+  assert.equal(list.status, "ready");
+  assert.equal(list.positions[0].managerInitiativeAccess, "view");
+
+  for (const broken of [undefined, "owner"]) {
+    respond({ ...position, managerInitiativeAccess: broken });
+    assert.equal((await requestAdminPositions({ baseUrl: "http://api.test" })).status, "error");
+  }
 });
 
 test("admin positions service updates only the title and unified tabs", async () => {
@@ -177,7 +210,7 @@ test("admin positions service updates only the title and unified tabs", async ()
     capabilities: ["business.submit_dispatcher_forms", "business.view_dispatcher_feed"],
     boardAssignmentAccess: "none",
     railwayWagonAccess: "none",
-    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: true,
     isProtected: false,
     hasAdminRights: false,
@@ -194,7 +227,7 @@ test("admin positions service updates only the title and unified tabs", async ()
     navigationItems: ["business.overview", "business.dispatcher_form"],
     boardAssignmentAccess: "none",
     railwayWagonAccess: "none",
-    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: true,
   }, { baseUrl: "http://api.test" });
 
@@ -205,7 +238,7 @@ test("admin positions service updates only the title and unified tabs", async ()
     navigationItems: ["business.overview", "business.dispatcher_form"],
     boardAssignmentAccess: "none",
     railwayWagonAccess: "none",
-    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: true,
   });
 });
@@ -235,7 +268,7 @@ test("admin positions service saves the complete position order", async () => {
       capabilities: ["business.view_all_statistics"],
       boardAssignmentAccess: "none",
       railwayWagonAccess: "none",
-      assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+      assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: true,
       isProtected: true,
       hasAdminRights: false,
@@ -250,7 +283,7 @@ test("admin positions service saves the complete position order", async () => {
       capabilities: ["platform.manage_access"],
       boardAssignmentAccess: "none",
       railwayWagonAccess: "none",
-      assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+      assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: true,
       isProtected: true,
       hasAdminRights: true,
@@ -294,7 +327,7 @@ test("unused laboratory system position can be deleted", () => {
     capabilities: ["business.manage_laboratory_results"],
     boardAssignmentAccess: "none",
     railwayWagonAccess: "none",
-    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: true,
     isProtected: true,
     usageCount: 0,
@@ -311,7 +344,7 @@ test("administrator system position cannot be deleted", () => {
     capabilities: ["platform.manage_access"],
     boardAssignmentAccess: "none",
     railwayWagonAccess: "none",
-    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: true,
     isProtected: true,
     usageCount: 0,
@@ -331,7 +364,7 @@ test("unused program-created non-admin position can be deleted", () => {
     ],
     boardAssignmentAccess: "review",
     railwayWagonAccess: "none",
-    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: true,
     isProtected: true,
     usageCount: 0,
@@ -351,7 +384,7 @@ test("assigned program-created non-admin position cannot be deleted", () => {
     ],
     boardAssignmentAccess: "review",
     railwayWagonAccess: "none",
-    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none",
+    assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     showOverviewVisitors: true,
     isProtected: true,
     usageCount: 1,

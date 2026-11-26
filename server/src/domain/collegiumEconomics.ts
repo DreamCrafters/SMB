@@ -1,5 +1,6 @@
 import {
-  collegiumPassportFieldLabels,
+  initiativeContourLabels,
+  type InitiativeContourId,
   collegiumPassportScenarioFields,
   type CollegiumPassportScheduleRow,
   type CollegiumPassportTextField,
@@ -214,11 +215,13 @@ const riskReasons = new Set(["technology", "new_product", "significant_risk"]);
  * позиции ГД и проекта решения; пилот — плана и стоп-условий.
  */
 export function listCollegiumPassportGaps(
+  contourId: InitiativeContourId,
   initiative: CollegiumInitiative,
   reasons: readonly CollegiumPassportReason[],
   economics: CollegiumEconomics,
 ): string[] {
   if (reasons.length === 0) return [];
+  const collegiumPassportFieldLabels = initiativeContourLabels[contourId].passportFields;
   const passport = initiative.card.passport;
   const gaps = new Set<string>();
   const text = (field: CollegiumPassportTextField) => {

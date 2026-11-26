@@ -38,7 +38,7 @@ function initiative(overrides: Partial<CollegiumInitiative> = {}): CollegiumInit
 }
 
 const run = (today: string, data: Partial<Parameters<typeof listCollegiumReminders>[0]> = {}) =>
-  listCollegiumReminders({ today, initiatives: [initiative()], meetings: [], assignments: [], ...data });
+  listCollegiumReminders({ contourId: "collegium", today, initiatives: [initiative()], meetings: [], assignments: [], ...data });
 
 test("rework reminders fall on workdays before the due date and once on the overdue day", () => {
   assert.deepEqual(run("2026-10-08").map(({ kind, offset, userIds }) => [kind, offset, userIds]), [["rework", 2, ["author"]]]);

@@ -20,34 +20,34 @@ import {
 } from "./accountAccessConfiguration.js";
 import { isRailwayWagonAccess } from "../contracts/railwayWagons.js";
 import { readAssignmentInboxAccess, readDirectorAssignmentAccess } from "../contracts/directorAssignments.js";
-import { readCollegiumInitiativeAccess } from "../contracts/collegiumInitiatives.js";
+import { readInitiativeAccess } from "../contracts/collegiumInitiatives.js";
 
 test("registry tabs send and control, «Поручения» sources execute", () => {
-  assert.deepEqual(resolveCapabilitiesForPosition("general_director", ["business.director_assignments"], "none", { collegiumInitiativeAccess: "none", directorAssignmentAccess: "manage" }),
+  assert.deepEqual(resolveCapabilitiesForPosition("general_director", ["business.director_assignments"], "none", { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "manage" }),
     ["business.view_director_assignments", "business.view_director_assignment_registry", "business.manage_director_assignments"]);
-  assert.deepEqual(resolveCapabilitiesForPosition("custom", ["business.assignments"], ["director", "collegium"], { collegiumInitiativeAccess: "none", directorAssignmentAccess: "none" }), [
+  assert.deepEqual(resolveCapabilitiesForPosition("custom", ["business.assignments"], ["director", "collegium"], { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "none" }), [
     "business.view_director_assignments", "business.execute_director_assignments",
     "business.view_collegium_assignments", "business.execute_collegium_assignments",
   ]);
   // Sources grant nothing without the tab, and the tab grants nothing without sources.
-  assert.deepEqual(resolveCapabilitiesForPosition("custom", [], ["director"], { collegiumInitiativeAccess: "none", directorAssignmentAccess: "none" }), []);
-  assert.deepEqual(resolveCapabilitiesForPosition("custom", ["business.assignments"], "none", { collegiumInitiativeAccess: "none", directorAssignmentAccess: "none" }), []);
-  const both = resolveCapabilitiesForPosition("custom", ["business.director_assignments", "business.assignments"], ["director"], { collegiumInitiativeAccess: "none", directorAssignmentAccess: "manage" });
+  assert.deepEqual(resolveCapabilitiesForPosition("custom", [], ["director"], { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "none" }), []);
+  assert.deepEqual(resolveCapabilitiesForPosition("custom", ["business.assignments"], "none", { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "none" }), []);
+  const both = resolveCapabilitiesForPosition("custom", ["business.director_assignments", "business.assignments"], ["director"], { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "manage" });
   assert.deepEqual(new Set(both), new Set(["business.view_director_assignments", "business.view_director_assignment_registry", "business.manage_director_assignments", "business.execute_director_assignments"]));
 });
 
 test("the director registry tab shows the whole registry and its level adds control (задача 146)", () => {
   const navigation = ["business.director_assignments"] as const;
-  const view = resolveCapabilitiesForPosition("board_member", [...navigation], "none", { collegiumInitiativeAccess: "none", directorAssignmentAccess: "view" });
+  const view = resolveCapabilitiesForPosition("board_member", [...navigation], "none", { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "view" });
   assert.deepEqual(view, ["business.view_director_assignments", "business.view_director_assignment_registry"]);
   assert.equal(readDirectorAssignmentAccess(view, navigation), "view");
-  const manage = resolveCapabilitiesForPosition("custom", [...navigation], "none", { collegiumInitiativeAccess: "none", directorAssignmentAccess: "manage" });
+  const manage = resolveCapabilitiesForPosition("custom", [...navigation], "none", { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "manage" });
   assert.equal(readDirectorAssignmentAccess(manage, navigation), "manage");
   // Positions saved before the level have control without the registry right; they read back as control.
   assert.equal(readDirectorAssignmentAccess(["business.view_director_assignments", "business.manage_director_assignments"], navigation), "manage");
   // A bare tab (no level yet) is view, and a level without the tab grants nothing.
-  assert.deepEqual(resolveCapabilitiesForPosition("custom", [...navigation], "none", { collegiumInitiativeAccess: "none", directorAssignmentAccess: "none" }), view);
-  assert.deepEqual(resolveCapabilitiesForPosition("custom", [], "none", { collegiumInitiativeAccess: "none", directorAssignmentAccess: "manage" }), []);
+  assert.deepEqual(resolveCapabilitiesForPosition("custom", [...navigation], "none", { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "none" }), view);
+  assert.deepEqual(resolveCapabilitiesForPosition("custom", [], "none", { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "manage" }), []);
   assert.equal(readDirectorAssignmentAccess(manage, []), "none");
   for (const level of ["view", "manage"]) assert.equal(isNavigationAccessLevel(navigation[0], level), true, level);
   for (const level of ["none", "receive", "review", ["view"], null]) assert.equal(isNavigationAccessLevel(navigation[0], level), false, JSON.stringify(level));
@@ -59,7 +59,7 @@ test("the director registry tab shows the whole registry and its level adds cont
 test("«Поручения» sources survive a capability round trip and validate as levels", () => {
   const navigation = ["business.assignments"] as const;
   for (const sources of [["director"], ["collegium"], ["board"], ["director", "collegium", "board"]] as const) {
-    const capabilities = resolveCapabilitiesForPosition("custom", [...navigation], [...sources], { collegiumInitiativeAccess: "none", directorAssignmentAccess: "none" });
+    const capabilities = resolveCapabilitiesForPosition("custom", [...navigation], [...sources], { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "none" });
     assert.deepEqual(readAssignmentInboxAccess(capabilities, navigation), sources);
     assert.equal(isNavigationAccessLevel(navigation[0], [...sources]), true);
   }
@@ -87,7 +87,7 @@ test("«Поручения» sources survive a capability round trip and validat
 
 test("board execution combines with board creation or review in one position", () => {
   const navigation = ["business.assignments", "business.board_assignments"] as const;
-  assert.deepEqual(new Set(resolveCapabilitiesForPosition("custom", [...navigation], ["board"], { collegiumInitiativeAccess: "none", directorAssignmentAccess: "none", boardAssignmentAccess: "review" })), new Set([
+  assert.deepEqual(new Set(resolveCapabilitiesForPosition("custom", [...navigation], ["board"], { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "none", boardAssignmentAccess: "review" })), new Set([
     "business.view_board_assignments", "business.create_board_assignments", "business.review_board_assignments", "business.execute_board_assignments",
   ]));
   assert.equal(isNavigationAccessLevel("business.board_assignments", "execute"), false);
@@ -132,7 +132,7 @@ test("a position keeps every railway role alongside board access when recomputed
   assert.deepEqual(railwayAccess, ["sales", "carrier"]);
   const recomputed = resolveCapabilitiesForPosition(
     "position-mixed", [...navigationItems], "none", {
-      collegiumInitiativeAccess: "none",
+      collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
       directorAssignmentAccess: "none",
       boardAssignmentAccess: "create",
       adminNavigationItems: [],
@@ -157,7 +157,7 @@ test("railway access accepts legacy levels and only nonempty unique role sets", 
   assert.equal(isNavigationAccessLevel("business.board_assignments", ["create", "review"]), false);
   assert.equal(isNavigationAccessLevel("business.settings", ["sales"]), false);
   assert.deepEqual(resolveCapabilitiesForPosition("custom", [], "none", {
-    collegiumInitiativeAccess: "none",
+    collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
     directorAssignmentAccess: "none",
     boardAssignmentAccess: "none",
     adminNavigationItems: [],
@@ -246,7 +246,7 @@ test("position admin sections grant exactly the sections chosen by the root admi
       "position-delegated-admin",
       ["business.overview"],
       "none",
-      { collegiumInitiativeAccess: "none", directorAssignmentAccess: "none", boardAssignmentAccess: "none", adminNavigationItems: ["admin.accounts"] },
+      { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "none", boardAssignmentAccess: "none", adminNavigationItems: ["admin.accounts"] },
     ),
     [
       "business.view_all_statistics",
@@ -275,7 +275,7 @@ test("position admin sections grant exactly the sections chosen by the root admi
       "position-delegated-admin",
       [],
       "none",
-      { collegiumInitiativeAccess: "none", directorAssignmentAccess: "none", boardAssignmentAccess: "none", adminNavigationItems: ["admin.database", "admin.user_actions"] },
+      { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "none", boardAssignmentAccess: "none", adminNavigationItems: ["admin.database", "admin.user_actions"] },
     ),
     ["platform.view_audit", "platform.manage_analytics_database"],
   );
@@ -299,7 +299,7 @@ test("system administrator keeps every navigation-derived root capability when r
       "administrator",
       navigationItemsByAccountType.admin,
       "none",
-      { collegiumInitiativeAccess: "none", directorAssignmentAccess: "none", boardAssignmentAccess: "none", adminNavigationItems: [...delegableAdminNavigationItems] },
+      { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "none", boardAssignmentAccess: "none", adminNavigationItems: [...delegableAdminNavigationItems] },
     ),
     [
       "platform.manage_users",
@@ -354,7 +354,7 @@ test("raw material warehouse review is a stable capability without general labor
       ["business.laboratory_results"],
       "none",
       {
-        collegiumInitiativeAccess: "none",
+        collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
         directorAssignmentAccess: "none",
         boardAssignmentAccess: "none",
         adminNavigationItems: [],
@@ -380,7 +380,7 @@ test("board assignment actions are derived from the selected access variant", ()
       "position-observer",
       [...navigationItems],
       "none",
-      { collegiumInitiativeAccess: "none", directorAssignmentAccess: "none", boardAssignmentAccess: "view" },
+      { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "none", boardAssignmentAccess: "view" },
     ),
     [
       "business.view_board_assignments",
@@ -391,7 +391,7 @@ test("board assignment actions are derived from the selected access variant", ()
       "position-secretary",
       [...navigationItems],
       "none",
-      { collegiumInitiativeAccess: "none", directorAssignmentAccess: "none", boardAssignmentAccess: "create" },
+      { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "none", boardAssignmentAccess: "create" },
     ),
     [
       "business.view_board_assignments",
@@ -404,7 +404,7 @@ test("board assignment actions are derived from the selected access variant", ()
       "position-executor",
       ["business.assignments"],
       ["board"],
-      { collegiumInitiativeAccess: "none", directorAssignmentAccess: "none" },
+      { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "none" },
     ),
     [
       "business.view_board_assignments",
@@ -416,7 +416,7 @@ test("board assignment actions are derived from the selected access variant", ()
       "position-reviewer",
       [...navigationItems],
       "none",
-      { collegiumInitiativeAccess: "none", directorAssignmentAccess: "none", boardAssignmentAccess: "review" },
+      { collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", directorAssignmentAccess: "none", boardAssignmentAccess: "review" },
     ),
     [
       "business.view_board_assignments",
@@ -505,7 +505,7 @@ test("collegium initiative levels are cumulative and read back by the highest ri
   const navigation = ["business.collegium_initiatives"] as const;
   const resolve = (level: "none" | "view" | "participant" | "secretary" | "chair") =>
     resolveCapabilitiesForPosition("custom", [...navigation], "none", {
-      collegiumInitiativeAccess: level,
+      collegiumInitiativeAccess: level, managerInitiativeAccess: "none",
       directorAssignmentAccess: "none",
     });
 
@@ -519,7 +519,7 @@ test("collegium initiative levels are cumulative and read back by the highest ri
   // An enabled tab never grants less than view.
   assert.deepEqual(resolve("none"), ["business.view_collegium_initiatives"]);
   for (const level of ["view", "participant", "secretary", "chair"] as const) {
-    assert.equal(readCollegiumInitiativeAccess(resolve(level), navigation), level);
+    assert.equal(readInitiativeAccess("collegium", resolve(level), navigation), level);
     assert.equal(isNavigationAccessLevel(navigation[0], level), true);
   }
   assert.equal(isNavigationAccessLevel(navigation[0], "none"), false);
@@ -527,12 +527,12 @@ test("collegium initiative levels are cumulative and read back by the highest ri
   // Without the tab the level grants nothing and reads back as none.
   assert.deepEqual(
     resolveCapabilitiesForPosition("custom", [], "none", {
-      collegiumInitiativeAccess: "chair",
+      collegiumInitiativeAccess: "chair", managerInitiativeAccess: "none",
       directorAssignmentAccess: "none",
     }),
     [],
   );
-  assert.equal(readCollegiumInitiativeAccess(resolve("chair"), []), "none");
+  assert.equal(readInitiativeAccess("collegium", resolve("chair"), []), "none");
 
   // Two positions combine to the higher level.
   const combined = combinePositionAccessDefinitions([
@@ -540,7 +540,7 @@ test("collegium initiative levels are cumulative and read back by the highest ri
     { accountType: "business_owner", navigationItems: [...navigation], capabilities: resolve("secretary") },
   ]);
   assert.equal(
-    readCollegiumInitiativeAccess(combined.capabilities, combined.navigationItems),
+    readInitiativeAccess("collegium", combined.capabilities, combined.navigationItems),
     "secretary",
   );
 

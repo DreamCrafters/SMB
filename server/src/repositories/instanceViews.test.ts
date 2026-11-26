@@ -14,7 +14,7 @@ const storedPosition: AdminPositionSummary = {
   capabilities: ["business.view_all_statistics", "business.view_overview_visitors", "business.view_railway_wagons", "business.manage_railway_wagon_orders",
     "business.view_board_assignments", "business.create_board_assignments", "business.review_board_assignments",
     "business.view_director_assignments", "business.execute_director_assignments", "platform.manage_users"],
-  boardAssignmentAccess: "review", railwayWagonAccess: ["sales"], assignmentInboxAccess: ["director"], collegiumInitiativeAccess: "none",
+  boardAssignmentAccess: "review", railwayWagonAccess: ["sales"], assignmentInboxAccess: ["director"], collegiumInitiativeAccess: "none", managerInitiativeAccess: "none",
   showOverviewVisitors: true, isProtected: false, hasAdminRights: true, adminNavigationItems: ["admin.accounts"], usageCount: 1, createdAt: "2026-11-12T00:00:00Z",
 };
 

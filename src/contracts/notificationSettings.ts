@@ -13,6 +13,7 @@ export const notificationTypes = [
   "general_director_assignments",
   "collegium_assignments",
   "collegium_initiatives",
+  "manager_initiatives",
 ] as const;
 
 export type NotificationType = (typeof notificationTypes)[number];

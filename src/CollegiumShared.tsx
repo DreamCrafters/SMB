@@ -1,14 +1,54 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   collegiumAttachmentLimits,
+  initiativeContourLabels,
+  readInitiativeAssignmentRegistry,
+  readInitiativeContour,
   type CollegiumAttachment,
   type CollegiumPerson,
+  type InitiativeContourId,
 } from "./contracts/collegiumInitiatives";
-import type { CollegiumAttachmentsApi } from "./services/collegiumInitiatives";
+import { getInitiativesApi, type CollegiumAttachmentsApi } from "./services/collegiumInitiatives";
 import type { ShowToast } from "./services/toastStack";
 import { readShortUserMessage } from "./services/userFacingMessages";
 
-/** Общие части интерфейса «Инициатив Коллегии»: инициативы и заседания. */
+/** Общие части интерфейса инициатив: инициативы и заседания всех контуров. */
+
+/**
+ * Контур инициатив (Коллегия, Управленцы) и его клиент API. Один контекст на
+ * весь раздел: тексты, подписи, права и пути запросов берутся из описателя
+ * контура, а не из литералов компонентов.
+ */
+function buildContourContext(contourId: InitiativeContourId) {
+  return {
+    contourId,
+    contour: readInitiativeContour(contourId),
+    labels: initiativeContourLabels[contourId],
+    registry: readInitiativeAssignmentRegistry(contourId),
+    api: getInitiativesApi(contourId),
+  };
+}
+
+export type InitiativeContourContextValue = ReturnType<typeof buildContourContext>;
+
+const InitiativeContourContext = createContext<InitiativeContourContextValue | undefined>(undefined);
+
+export function InitiativeContourProvider({
+  contourId,
+  children,
+}: {
+  contourId: InitiativeContourId;
+  children: ReactNode;
+}) {
+  const value = useMemo(() => buildContourContext(contourId), [contourId]);
+  return <InitiativeContourContext.Provider value={value}>{children}</InitiativeContourContext.Provider>;
+}
+
+export function useInitiativeContour(): InitiativeContourContextValue {
+  const value = useContext(InitiativeContourContext);
+  if (value === undefined) throw new Error("Initiative contour is not provided.");
+  return value;
+}
 
 export type LoadState<T> =
   | { status: "loading" }

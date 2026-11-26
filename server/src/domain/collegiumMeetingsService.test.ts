@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  resolveCollegiumInitiativeCapabilities,
+  resolveInitiativeCapabilities,
   type CollegiumInitiativeAccess,
   type CollegiumPerson,
   type CollegiumReference,
@@ -37,7 +37,7 @@ function profile(userId: string, level: CollegiumInitiativeAccess): ServerUserPr
       positionDisplayName: "Коллегия",
       displayName: `Пользователь ${userId}`,
       scope: { kind: "organization" },
-      capabilities: resolveCollegiumInitiativeCapabilities(level),
+      capabilities: resolveInitiativeCapabilities("collegium", level),
       navigationItems: ["business.collegium_initiatives"],
       issuedAt: "2026-10-05T00:00:00.000Z",
     },

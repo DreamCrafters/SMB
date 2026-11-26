@@ -1,8 +1,7 @@
 import {
-  collegiumInitiativesApiPath,
-  collegiumMeetingsApiPath,
-  collegiumSettingsApiPath,
-  collegiumEffectGroupsApiPath,
+  readInitiativeAssignmentRegistry,
+  readInitiativeContour,
+  type InitiativeContourId,
   type CollegiumAttachment,
   type CollegiumAttentionItem,
   type CollegiumRoleAssignmentRequest,
@@ -32,14 +31,13 @@ import {
   type CollegiumMeetingListResponse,
 } from "../contracts/collegiumInitiatives.js";
 import {
-  assignmentRegistries,
   type DirectorAssignment,
   type DirectorAssignmentInput,
 } from "../../server/src/contracts/directorAssignments.js";
 import { buildDevAccessHeaders } from "./devAccessSessionStorage.js";
 import { describeRemoteNetworkFailure, resolveApiEndpoint } from "./remoteServer.js";
 
-/** Граница запросов модуля «Инициативы Коллегии»: данные и права — только с сервера. */
+/** Граница запросов модуля инициатив (все контуры): данные и права — только с сервера. */
 export class CollegiumInitiativesRequestError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -93,48 +91,6 @@ export function buildCollegiumFilterQuery(filters: CollegiumInitiativeFilters) {
   return query === "" ? "" : `?${query}`;
 }
 
-export function requestCollegiumInitiatives(
-  signal?: AbortSignal,
-  filters: CollegiumInitiativeFilters = {},
-) {
-  return request<CollegiumInitiativeListResponse>(
-    `${collegiumInitiativesApiPath}${buildCollegiumFilterQuery(filters)}`,
-    "GET",
-    undefined,
-    signal,
-  );
-}
-
-export async function requestCollegiumAttention(signal?: AbortSignal) {
-  const result = await request<{ items: CollegiumAttentionItem[] }>(
-    `${collegiumInitiativesApiPath}/attention`,
-    "GET",
-    undefined,
-    signal,
-  );
-  return result.items;
-}
-
-export async function requestCollegiumDashboard(signal?: AbortSignal) {
-  const result = await request<{ dashboard: CollegiumDashboard }>(
-    `${collegiumInitiativesApiPath}/dashboard`,
-    "GET",
-    undefined,
-    signal,
-  );
-  return result.dashboard;
-}
-
-export const collegiumDashboardPdfPath = `${collegiumInitiativesApiPath}/dashboard.pdf`;
-
-export function collegiumBoardReportPath(kind: "pdf" | "xlsx", quarter: string) {
-  return `${collegiumInitiativesApiPath}/board-report.${kind}?quarter=${encodeURIComponent(quarter)}`;
-}
-
-export function collegiumBoardMaterialsPath(id: string) {
-  return `${collegiumInitiativesApiPath}/${encodeURIComponent(id)}/board-materials.pdf`;
-}
-
 /** Выгрузка или печатная форма: файл отдаёт сервер по тем же правам и фильтрам. */
 export async function downloadCollegiumFile(path: string) {
   const response = await fetch(resolveApiEndpoint(path, path, {}), {
@@ -146,120 +102,6 @@ export async function downloadCollegiumFile(path: string) {
     throw readRequestError(payload, response.status, "Не удалось сформировать файл.");
   }
   return response.blob();
-}
-
-export function collegiumRegistryExportPath(kind: "xlsx" | "pdf", filters: CollegiumInitiativeFilters) {
-  return `${collegiumInitiativesApiPath}/export.${kind}${buildCollegiumFilterQuery(filters)}`;
-}
-
-export function collegiumInitiativeCardPdfPath(id: string) {
-  return `${collegiumInitiativesApiPath}/${encodeURIComponent(id)}/card.pdf`;
-}
-
-export function collegiumProtocolPdfPath(meetingId: string) {
-  return `${collegiumMeetingsApiPath}/${encodeURIComponent(meetingId)}/protocol.pdf`;
-}
-
-export function requestCollegiumInitiative(id: string, signal?: AbortSignal) {
-  return request<CollegiumInitiativeDetailResponse>(
-    `${collegiumInitiativesApiPath}/${encodeURIComponent(id)}`,
-    "GET",
-    undefined,
-    signal,
-  );
-}
-
-export async function saveCollegiumInitiative(
-  id: string | undefined,
-  body: CollegiumInitiativeSaveRequest,
-) {
-  const result = await request<{ initiative: CollegiumInitiative }>(
-    id === undefined
-      ? collegiumInitiativesApiPath
-      : `${collegiumInitiativesApiPath}/${encodeURIComponent(id)}`,
-    id === undefined ? "POST" : "PATCH",
-    body,
-  );
-  return result.initiative;
-}
-
-export async function saveCollegiumPassport(id: string, body: CollegiumPassportSaveRequest) {
-  const result = await request<{ initiative: CollegiumInitiative }>(
-    `${collegiumInitiativesApiPath}/${encodeURIComponent(id)}/passport`,
-    "PUT",
-    body,
-  );
-  return result.initiative;
-}
-
-async function postInitiativeChange(id: string, path: string, body: unknown) {
-  const result = await request<{ initiative: CollegiumInitiative }>(
-    `${collegiumInitiativesApiPath}/${encodeURIComponent(id)}/${path}`,
-    "POST",
-    body,
-  );
-  return result.initiative;
-}
-
-export function assignCollegiumRoles(id: string, body: CollegiumRoleAssignmentRequest) {
-  return postInitiativeChange(id, "roles", body);
-}
-
-export function recordCollegiumConclusion(id: string, body: { revision: number; role: CollegiumVerifierRole; text: string }) {
-  return postInitiativeChange(id, "verification", body);
-}
-
-export function recordCollegiumEffectFact(id: string, effectId: string, body: CollegiumEffectFactInput & { revision: number }) {
-  return postInitiativeChange(id, `effects/${encodeURIComponent(effectId)}/fact`, body);
-}
-
-export function recordCollegiumEffectVerdict(
-  id: string,
-  effectId: string,
-  body: { revision: number; factVersion: number; verdict: "confirmed" | "not_confirmed"; comment: string },
-) {
-  return postInitiativeChange(id, `effects/${encodeURIComponent(effectId)}/verdict`, body);
-}
-
-export function saveCollegiumEffectGroup(body: CollegiumEffectGroupSaveRequest) {
-  return request<{ groupId: string }>(collegiumEffectGroupsApiPath, "PUT", body);
-}
-
-export function recordCollegiumEffectGroupFact(groupId: string, body: CollegiumEffectFactInput & { revision: number }) {
-  return request<{ groupId: string }>(`${collegiumEffectGroupsApiPath}/${encodeURIComponent(groupId)}/fact`, "POST", body);
-}
-
-export async function actOnCollegiumInitiative(
-  id: string,
-  body: CollegiumInitiativeActionRequest,
-) {
-  const result = await request<{ initiative: CollegiumInitiative }>(
-    `${collegiumInitiativesApiPath}/${encodeURIComponent(id)}/actions`,
-    "POST",
-    body,
-  );
-  return result.initiative;
-}
-
-export async function commentCollegiumInitiative(
-  id: string,
-  body: { kind: CollegiumCommentKind; text: string },
-) {
-  const result = await request<{ comment: CollegiumInitiativeComment }>(
-    `${collegiumInitiativesApiPath}/${encodeURIComponent(id)}/comments`,
-    "POST",
-    body,
-  );
-  return result.comment;
-}
-
-export async function resolveCollegiumInitiativeComment(id: string, commentId: string) {
-  const result = await request<{ comment: CollegiumInitiativeComment }>(
-    `${collegiumInitiativesApiPath}/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}/resolve`,
-    "POST",
-    {},
-  );
-  return result.comment;
 }
 
 /** Вложения инициативы или заседания: владелец задаётся базовым путём API. */
@@ -319,68 +161,262 @@ export function createCollegiumAttachmentsApi(ownerPath: string): CollegiumAttac
   };
 }
 
-export function collegiumInitiativeAttachmentsApi(id: string) {
-  return createCollegiumAttachmentsApi(`${collegiumInitiativesApiPath}/${encodeURIComponent(id)}`);
+/**
+ * Клиент API одного контура: все пути берутся из его описателя, поэтому запросы
+ * контуров не пересекаются. Права и данные приходят только с сервера.
+ */
+export function createInitiativesApi(contourId: InitiativeContourId) {
+  const { apiPaths } = readInitiativeContour(contourId);
+  const initiativesPath = apiPaths.initiatives;
+  const meetingsPath = apiPaths.meetings;
+  const settingsPath = apiPaths.settings;
+  const effectGroupsPath = apiPaths.effectGroups;
+  const initiativePath = (id: string) => `${initiativesPath}/${encodeURIComponent(id)}`;
+
+  async function postInitiativeChange(id: string, path: string, body: unknown) {
+    const result = await request<{ initiative: CollegiumInitiative }>(
+      `${initiativePath(id)}/${path}`,
+      "POST",
+      body,
+    );
+    return result.initiative;
+  }
+
+  return {
+    contourId,
+
+    requestCollegiumInitiatives(signal?: AbortSignal, filters: CollegiumInitiativeFilters = {}) {
+      return request<CollegiumInitiativeListResponse>(
+        `${initiativesPath}${buildCollegiumFilterQuery(filters)}`,
+        "GET",
+        undefined,
+        signal,
+      );
+    },
+
+    async requestCollegiumAttention(signal?: AbortSignal) {
+      const result = await request<{ items: CollegiumAttentionItem[] }>(
+        `${initiativesPath}/attention`,
+        "GET",
+        undefined,
+        signal,
+      );
+      return result.items;
+    },
+
+    async requestCollegiumDashboard(signal?: AbortSignal) {
+      const result = await request<{ dashboard: CollegiumDashboard }>(
+        `${initiativesPath}/dashboard`,
+        "GET",
+        undefined,
+        signal,
+      );
+      return result.dashboard;
+    },
+
+    collegiumDashboardPdfPath: `${initiativesPath}/dashboard.pdf`,
+
+    collegiumBoardReportPath(kind: "pdf" | "xlsx", quarter: string) {
+      return `${initiativesPath}/board-report.${kind}?quarter=${encodeURIComponent(quarter)}`;
+    },
+
+    collegiumBoardMaterialsPath(id: string) {
+      return `${initiativePath(id)}/board-materials.pdf`;
+    },
+
+    collegiumRegistryExportPath(kind: "xlsx" | "pdf", filters: CollegiumInitiativeFilters) {
+      return `${initiativesPath}/export.${kind}${buildCollegiumFilterQuery(filters)}`;
+    },
+
+    collegiumInitiativeCardPdfPath(id: string) {
+      return `${initiativePath(id)}/card.pdf`;
+    },
+
+    collegiumProtocolPdfPath(meetingId: string) {
+      return `${meetingsPath}/${encodeURIComponent(meetingId)}/protocol.pdf`;
+    },
+
+    requestCollegiumInitiative(id: string, signal?: AbortSignal) {
+      return request<CollegiumInitiativeDetailResponse>(initiativePath(id), "GET", undefined, signal);
+    },
+
+    async saveCollegiumInitiative(id: string | undefined, body: CollegiumInitiativeSaveRequest) {
+      const result = await request<{ initiative: CollegiumInitiative }>(
+        id === undefined ? initiativesPath : initiativePath(id),
+        id === undefined ? "POST" : "PATCH",
+        body,
+      );
+      return result.initiative;
+    },
+
+    async saveCollegiumPassport(id: string, body: CollegiumPassportSaveRequest) {
+      const result = await request<{ initiative: CollegiumInitiative }>(
+        `${initiativePath(id)}/passport`,
+        "PUT",
+        body,
+      );
+      return result.initiative;
+    },
+
+    assignCollegiumRoles(id: string, body: CollegiumRoleAssignmentRequest) {
+      return postInitiativeChange(id, "roles", body);
+    },
+
+    recordCollegiumConclusion(id: string, body: { revision: number; role: CollegiumVerifierRole; text: string }) {
+      return postInitiativeChange(id, "verification", body);
+    },
+
+    recordCollegiumEffectFact(id: string, effectId: string, body: CollegiumEffectFactInput & { revision: number }) {
+      return postInitiativeChange(id, `effects/${encodeURIComponent(effectId)}/fact`, body);
+    },
+
+    recordCollegiumEffectVerdict(
+      id: string,
+      effectId: string,
+      body: { revision: number; factVersion: number; verdict: "confirmed" | "not_confirmed"; comment: string },
+    ) {
+      return postInitiativeChange(id, `effects/${encodeURIComponent(effectId)}/verdict`, body);
+    },
+
+    saveCollegiumEffectGroup(body: CollegiumEffectGroupSaveRequest) {
+      return request<{ groupId: string }>(effectGroupsPath, "PUT", body);
+    },
+
+    recordCollegiumEffectGroupFact(groupId: string, body: CollegiumEffectFactInput & { revision: number }) {
+      return request<{ groupId: string }>(`${effectGroupsPath}/${encodeURIComponent(groupId)}/fact`, "POST", body);
+    },
+
+    async actOnCollegiumInitiative(id: string, body: CollegiumInitiativeActionRequest) {
+      const result = await request<{ initiative: CollegiumInitiative }>(
+        `${initiativePath(id)}/actions`,
+        "POST",
+        body,
+      );
+      return result.initiative;
+    },
+
+    async commentCollegiumInitiative(id: string, body: { kind: CollegiumCommentKind; text: string }) {
+      const result = await request<{ comment: CollegiumInitiativeComment }>(
+        `${initiativePath(id)}/comments`,
+        "POST",
+        body,
+      );
+      return result.comment;
+    },
+
+    async resolveCollegiumInitiativeComment(id: string, commentId: string) {
+      const result = await request<{ comment: CollegiumInitiativeComment }>(
+        `${initiativePath(id)}/comments/${encodeURIComponent(commentId)}/resolve`,
+        "POST",
+        {},
+      );
+      return result.comment;
+    },
+
+    collegiumInitiativeAttachmentsApi(id: string) {
+      return createCollegiumAttachmentsApi(initiativePath(id));
+    },
+
+    collegiumMeetingAttachmentsApi(id: string) {
+      return createCollegiumAttachmentsApi(`${meetingsPath}/${encodeURIComponent(id)}`);
+    },
+
+    requestCollegiumMeetings(signal?: AbortSignal) {
+      return request<CollegiumMeetingListResponse>(meetingsPath, "GET", undefined, signal);
+    },
+
+    requestCollegiumMeeting(id: string, signal?: AbortSignal) {
+      return request<CollegiumMeetingDetailResponse>(
+        `${meetingsPath}/${encodeURIComponent(id)}`,
+        "GET",
+        undefined,
+        signal,
+      );
+    },
+
+    /** Изменение заседания: путь действия относительно заседания и тело с ревизией. */
+    async sendCollegiumMeetingRequest(
+      id: string | undefined,
+      action: string,
+      method: "POST" | "PATCH",
+      body: unknown,
+    ) {
+      const base = id === undefined ? meetingsPath : `${meetingsPath}/${encodeURIComponent(id)}`;
+      const result = await request<{ meeting: CollegiumMeeting }>(
+        action === "" ? base : `${base}/${action}`,
+        method,
+        body,
+      );
+      return result.meeting;
+    },
+
+    async recordCollegiumInitiativeResult(
+      id: string,
+      body: CollegiumInitiativeResultInput & { revision: number },
+    ) {
+      const result = await request<{ initiative: CollegiumInitiative }>(
+        `${initiativePath(id)}/result`,
+        "POST",
+        body,
+      );
+      return result.initiative;
+    },
+
+    /** Поручение создаётся в реестре контура; сервер связывает его с инициативой. */
+    async createAssignmentFromInitiative(assignment: DirectorAssignmentInput, comment: string) {
+      const result = await request<{ assignment: DirectorAssignment }>(
+        readInitiativeAssignmentRegistry(contourId).apiPath,
+        "POST",
+        { assignment, comment },
+      );
+      return result.assignment;
+    },
+
+    requestCollegiumSettings(signal?: AbortSignal) {
+      return request<CollegiumSettingsResponse>(settingsPath, "GET", undefined, signal);
+    },
+
+    async saveCollegiumSettings(revision: number, settings: CollegiumSettingsInput) {
+      const result = await request<{ settings: CollegiumSettings }>(settingsPath, "PUT", { revision, settings });
+      return result.settings;
+    },
+
+    async createCollegiumReference(input: CollegiumReferenceCreateInput) {
+      const result = await request<{ reference: CollegiumReference }>(
+        `${settingsPath}/reference`,
+        "POST",
+        input,
+      );
+      return result.reference;
+    },
+
+    async updateCollegiumReference(
+      kind: CollegiumReferenceKind,
+      code: string,
+      input: CollegiumReferenceUpdateInput,
+    ) {
+      const result = await request<{ reference: CollegiumReference }>(
+        `${settingsPath}/reference/${encodeURIComponent(kind)}/${encodeURIComponent(code)}`,
+        "PATCH",
+        input,
+      );
+      return result.reference;
+    },
+  };
 }
 
-export function collegiumMeetingAttachmentsApi(id: string) {
-  return createCollegiumAttachmentsApi(`${collegiumMeetingsApiPath}/${encodeURIComponent(id)}`);
-}
+export type InitiativesApi = ReturnType<typeof createInitiativesApi>;
 
-export function requestCollegiumMeetings(signal?: AbortSignal) {
-  return request<CollegiumMeetingListResponse>(collegiumMeetingsApiPath, "GET", undefined, signal);
-}
+const initiativesApis = new Map<InitiativeContourId, InitiativesApi>();
 
-export function requestCollegiumMeeting(id: string, signal?: AbortSignal) {
-  return request<CollegiumMeetingDetailResponse>(
-    `${collegiumMeetingsApiPath}/${encodeURIComponent(id)}`,
-    "GET",
-    undefined,
-    signal,
-  );
-}
-
-/** Изменение заседания: путь действия относительно заседания и тело с ревизией. */
-export async function sendCollegiumMeetingRequest(
-  id: string | undefined,
-  action: string,
-  method: "POST" | "PATCH",
-  body: unknown,
-) {
-  const base = id === undefined
-    ? collegiumMeetingsApiPath
-    : `${collegiumMeetingsApiPath}/${encodeURIComponent(id)}`;
-  const result = await request<{ meeting: CollegiumMeeting }>(
-    action === "" ? base : `${base}/${action}`,
-    method,
-    body,
-  );
-  return result.meeting;
-}
-
-export async function recordCollegiumInitiativeResult(
-  id: string,
-  body: CollegiumInitiativeResultInput & { revision: number },
-) {
-  const result = await request<{ initiative: CollegiumInitiative }>(
-    `${collegiumInitiativesApiPath}/${encodeURIComponent(id)}/result`,
-    "POST",
-    body,
-  );
-  return result.initiative;
-}
-
-/** Поручение создаётся в реестре Коллегии; сервер связывает его с инициативой. */
-export async function createCollegiumAssignmentFromInitiative(
-  assignment: DirectorAssignmentInput,
-  comment: string,
-) {
-  const result = await request<{ assignment: DirectorAssignment }>(
-    assignmentRegistries.collegium.apiPath,
-    "POST",
-    { assignment, comment },
-  );
-  return result.assignment;
+/** Один клиент на контур за сеанс страницы: идентичность стабильна для эффектов. */
+export function getInitiativesApi(contourId: InitiativeContourId): InitiativesApi {
+  let api = initiativesApis.get(contourId);
+  if (api === undefined) {
+    api = createInitiativesApi(contourId);
+    initiativesApis.set(contourId, api);
+  }
+  return api;
 }
 
 function readRequestError(payload: unknown, status: number, fallback: string) {
@@ -394,39 +430,4 @@ function readRequestError(payload: unknown, status: number, fallback: string) {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function requestCollegiumSettings(signal?: AbortSignal) {
-  return request<CollegiumSettingsResponse>(collegiumSettingsApiPath, "GET", undefined, signal);
-}
-
-export async function saveCollegiumSettings(revision: number, settings: CollegiumSettingsInput) {
-  const result = await request<{ settings: CollegiumSettings }>(
-    collegiumSettingsApiPath,
-    "PUT",
-    { revision, settings },
-  );
-  return result.settings;
-}
-
-export async function createCollegiumReference(input: CollegiumReferenceCreateInput) {
-  const result = await request<{ reference: CollegiumReference }>(
-    `${collegiumSettingsApiPath}/reference`,
-    "POST",
-    input,
-  );
-  return result.reference;
-}
-
-export async function updateCollegiumReference(
-  kind: CollegiumReferenceKind,
-  code: string,
-  input: CollegiumReferenceUpdateInput,
-) {
-  const result = await request<{ reference: CollegiumReference }>(
-    `${collegiumSettingsApiPath}/reference/${encodeURIComponent(kind)}/${encodeURIComponent(code)}`,
-    "PATCH",
-    input,
-  );
-  return result.reference;
 }

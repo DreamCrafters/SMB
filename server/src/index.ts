@@ -10,6 +10,8 @@ import { createCollegiumInitiativesRepository } from "./repositories/collegiumIn
 import { createCollegiumSettingsRepository } from "./repositories/collegiumSettingsRepository.js";
 import { createCollegiumEffectGroupsRepository } from "./repositories/collegiumEffectGroupsRepository.js";
 import { createCollegiumSettingsService } from "./domain/collegiumSettingsService.js";
+import { initiativeContourIds, initiativeContours, readInitiativeContourByAssignmentRegistry } from "./contracts/collegiumInitiatives.js";
+import type { InitiativeModules } from "./http/app.js";
 import { createTableLayoutsRepository } from "./repositories/tableLayoutsRepository.js";
 import { readServerConfig } from "./config/env.js";
 import { runMigrations } from "./db/migrations.js";
@@ -121,15 +123,28 @@ const emailNotifications = createEmailNotificationService(config.emailNotificati
 const maxNotifications = createMaxNotificationService(config.maxNotifications, {}, config.appEnv);
 const directorAssignmentsRepository = createDirectorAssignmentsRepository(pool, "director");
 const collegiumAssignmentsRepository = createDirectorAssignmentsRepository(pool, "collegium");
-// Задача 135: инициативы читают свои поручения, реестр Коллегии проверяет инициативу.
-const collegiumInitiatives = createCollegiumInitiativesService({
-  repository: createCollegiumInitiativesRepository(pool),
-  assignments: collegiumAssignmentsRepository,
-  settings: createCollegiumSettingsRepository(pool),
-  effectGroups: createCollegiumEffectGroupsRepository(pool),
-  transaction: database.transaction,
-  audit: createAuditRepository(pool),
-});
+// Задачи 135, 153: у каждого контура инициатив свои сервисы и репозитории; инициативы читают
+// поручения своего реестра, а реестр проверяет инициативу своего контура.
+const assignmentRepositories = { director: directorAssignmentsRepository, collegium: collegiumAssignmentsRepository };
+const initiativeModules: InitiativeModules = Object.fromEntries(initiativeContourIds.map((contourId) => {
+  const settings = createCollegiumSettingsRepository(pool, contourId);
+  return [contourId, {
+    initiatives: createCollegiumInitiativesService({
+      repository: createCollegiumInitiativesRepository(pool, contourId),
+      assignments: assignmentRepositories[initiativeContours[contourId].assignmentRegistryId],
+      settings,
+      effectGroups: createCollegiumEffectGroupsRepository(pool, contourId),
+      transaction: database.transaction,
+      audit: createAuditRepository(pool),
+    }),
+    meetings: createCollegiumMeetingsService({ repository: createCollegiumInitiativesRepository(pool, contourId), settings, transaction: database.transaction, audit: createAuditRepository(pool) }),
+    settings: createCollegiumSettingsService({ repository: createCollegiumSettingsRepository(pool, contourId), transaction: database.transaction, audit: createAuditRepository(pool) }),
+  }];
+}));
+const initiativeLinksOf = (registryId: keyof typeof assignmentRepositories) => {
+  const contour = readInitiativeContourByAssignmentRegistry(registryId);
+  return contour === undefined ? undefined : initiativeModules[contour.id]?.initiatives?.assignmentLinks;
+};
 const notificationSettings = createNotificationSettingsRepository(pool, readInstanceNotificationTypes(config.instance?.navigation));
 const server = createApiServer({
   config,
@@ -178,11 +193,9 @@ const server = createApiServer({
     createLaboratoryGreenProductQualityJournalRepository(pool, {
       claimSampleRegistrationTransmission,
     }),
-  directorAssignments: createDirectorAssignmentsService({ repository: directorAssignmentsRepository, boardAssignments: createBoardAssignmentsRepository(pool), transaction: database.transaction, audit: createAuditRepository(pool) }),
-  collegiumAssignments: createDirectorAssignmentsService({ repository: collegiumAssignmentsRepository, initiativeLinks: collegiumInitiatives.assignmentLinks, transaction: database.transaction, audit: createAuditRepository(pool) }),
-  collegiumInitiatives,
-  collegiumMeetings: createCollegiumMeetingsService({ repository: createCollegiumInitiativesRepository(pool), settings: createCollegiumSettingsRepository(pool), transaction: database.transaction, audit: createAuditRepository(pool) }),
-  collegiumSettings: createCollegiumSettingsService({ repository: createCollegiumSettingsRepository(pool), transaction: database.transaction, audit: createAuditRepository(pool) }),
+  directorAssignments: createDirectorAssignmentsService({ repository: directorAssignmentsRepository, boardAssignments: createBoardAssignmentsRepository(pool), initiativeLinks: initiativeLinksOf("director"), transaction: database.transaction, audit: createAuditRepository(pool) }),
+  collegiumAssignments: createDirectorAssignmentsService({ repository: collegiumAssignmentsRepository, initiativeLinks: initiativeLinksOf("collegium"), transaction: database.transaction, audit: createAuditRepository(pool) }),
+  initiativeModules,
   boardAssignments: createBoardAssignmentsRepository(pool),
   warehouse1c: warehouse1cReadOnlyPool === undefined
     ? createWarehouse1cRepository(pool)
@@ -218,14 +231,19 @@ const reminderStops: Array<() => Promise<void>> = config.directorAssignmentRemin
       ...(config.maxNotifications.enabled ? { sendMax: (recipient, _subject, text, signal) => maxNotifications.sendTextNotification!([recipient], text, signal) } : {}),
     })))
   : [];
-if (config.collegiumRemindersEnabled && hasInstanceNavigationItem(instanceNavigation, ["business.collegium_initiatives"])) {
-  reminderStops.push(startCollegiumReminders(createCollegiumReminderRunner({
-    repository: createCollegiumInitiativesRepository(pool),
-    assignments: collegiumAssignmentsRepository,
-    notificationSettings,
-    ...(config.emailNotifications.enabled ? { sendEmail: (recipient, subject, text) => emailNotifications.sendTextNotification!([recipient], subject, text) } : {}),
-    ...(config.maxNotifications.enabled ? { sendMax: (recipient, subject, text, signal) => maxNotifications.sendTextNotification!([recipient], `${subject}\n${text}`, signal) } : {}),
-  })));
+// Задача 153: напоминания инициатив — на каждый контур, чей раздел есть в экземпляре, с поручениями его реестра.
+if (config.collegiumRemindersEnabled) {
+  for (const contourId of initiativeContourIds) {
+    const contour = initiativeContours[contourId];
+    if (!hasInstanceNavigationItem(instanceNavigation, [contour.navigationItem])) continue;
+    reminderStops.push(startCollegiumReminders(createCollegiumReminderRunner({
+      repository: createCollegiumInitiativesRepository(pool, contourId),
+      assignments: assignmentRepositories[contour.assignmentRegistryId],
+      notificationSettings,
+      ...(config.emailNotifications.enabled ? { sendEmail: (recipient, subject, text) => emailNotifications.sendTextNotification!([recipient], subject, text) } : {}),
+      ...(config.maxNotifications.enabled ? { sendMax: (recipient, subject, text, signal) => maxNotifications.sendTextNotification!([recipient], `${subject}\n${text}`, signal) } : {}),
+    })));
+  }
 }
 const stopReminders = async () => { await Promise.all(reminderStops.map(stop => stop())); };
 

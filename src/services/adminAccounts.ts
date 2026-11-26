@@ -879,6 +879,7 @@ function isAdminPositionSummary(value: unknown): value is AdminPositionSummary {
     ) &&
     isRailwayWagonAccess(value.railwayWagonAccess) &&
     isCollegiumInitiativeAccess(value.collegiumInitiativeAccess) &&
+    isCollegiumInitiativeAccess(value.managerInitiativeAccess) &&
     typeof value.showOverviewVisitors === "boolean" &&
     typeof value.isProtected === "boolean" &&
     typeof value.hasAdminRights === "boolean" &&

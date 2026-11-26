@@ -28,9 +28,10 @@ import {
 } from "../domain/accountAccessConfiguration.js";
 import type { RailwayWagonAccess } from "../contracts/railwayWagons.js";
 import {
-  collegiumInitiativesNavigationItem,
-  readCollegiumInitiativeAccess,
+  readInitiativeContourByNavigationItem,
+  readInitiativePositionAccess,
   type CollegiumInitiativeAccess,
+  type InitiativePositionAccess,
 } from "../contracts/collegiumInitiatives.js";
 import {
   hashPassword,
@@ -65,7 +66,8 @@ export type AdminAccountSummary = {
   createdAt: string;
 };
 
-export type AdminPositionSummary = {
+/** Уровни вкладок контуров инициатив (`collegiumInitiativeAccess`, `managerInitiativeAccess`) обязательны. */
+export type AdminPositionSummary = InitiativePositionAccess & {
   id: string;
   displayName: string;
   accountType: AccountType;
@@ -74,7 +76,6 @@ export type AdminPositionSummary = {
   boardAssignmentAccess: BoardAssignmentAccess;
   railwayWagonAccess: RailwayWagonAccess;
   assignmentInboxAccess: AssignmentInboxAccess;
-  collegiumInitiativeAccess: CollegiumInitiativeAccess;
   showOverviewVisitors: boolean;
   isProtected: boolean;
   hasAdminRights?: boolean;
@@ -468,7 +469,7 @@ export function createAccountsRepository(
         input.navigationItems,
       ),
       assignmentInboxAccess: readAssignmentInboxAccess(input.capabilities, input.navigationItems),
-      collegiumInitiativeAccess: readCollegiumInitiativeAccess(input.capabilities, input.navigationItems),
+      ...readInitiativePositionAccess(input.capabilities, input.navigationItems),
       showOverviewVisitors: readOverviewVisitorsAccess(input.capabilities),
       isProtected: false,
       hasAdminRights: false,
@@ -531,10 +532,7 @@ export function createAccountsRepository(
         navigationItems,
         readAssignmentInboxAccess(input.capabilities, input.navigationItems),
         {
-          collegiumInitiativeAccess: readCollegiumInitiativeAccess(
-            input.capabilities,
-            input.navigationItems,
-          ),
+          ...readInitiativePositionAccess(input.capabilities, input.navigationItems),
           directorAssignmentAccess: readDirectorAssignmentAccess(
             input.capabilities,
             input.navigationItems,
@@ -588,7 +586,7 @@ export function createAccountsRepository(
         ),
         railwayWagonAccess: readRailwayWagonAccess(capabilities, navigationItems),
         assignmentInboxAccess: readAssignmentInboxAccess(capabilities, navigationItems),
-        collegiumInitiativeAccess: readCollegiumInitiativeAccess(capabilities, navigationItems),
+        ...readInitiativePositionAccess(capabilities, navigationItems),
         showOverviewVisitors: readOverviewVisitorsAccess(capabilities),
       };
     } catch (error) {
@@ -789,10 +787,7 @@ export function createAccountsRepository(
         navigationItems,
         readAssignmentInboxAccess(storedCapabilities, storedNavigationItems),
         {
-          collegiumInitiativeAccess: readCollegiumInitiativeAccess(
-            storedCapabilities,
-            storedNavigationItems,
-          ),
+          ...readInitiativePositionAccess(storedCapabilities, storedNavigationItems),
           directorAssignmentAccess: readDirectorAssignmentAccess(
             storedCapabilities,
             storedNavigationItems,
@@ -960,10 +955,12 @@ export function createAccountsRepository(
           : accessLevel !== undefined
             ? accessLevel as AssignmentInboxAccess
             : storedAssignmentInboxAccess;
-        const storedCollegiumInitiativeAccess = readCollegiumInitiativeAccess(
+        const storedInitiativeAccess = readInitiativePositionAccess(
           storedCapabilities,
           currentNavigationItems,
         );
+        // Выбранный уровень относится только к контуру этой вкладки, остальные не меняются.
+        const initiativeContour = readInitiativeContourByNavigationItem(navigationItem);
         // A bare checkbox keeps the stored level; a new director tab starts from view.
         const nextDirectorAssignmentAccess: DirectorAssignmentAccess =
           navigationItem === assignmentRegistries.director.navigationItem && accessLevel !== undefined
@@ -975,11 +972,10 @@ export function createAccountsRepository(
           nextAssignmentInboxAccess,
           {
             // A bare checkbox keeps the stored level, a new tab starts from view.
-            collegiumInitiativeAccess:
-              navigationItem === collegiumInitiativesNavigationItem &&
-                accessLevel !== undefined
-                ? accessLevel as CollegiumInitiativeAccess
-                : storedCollegiumInitiativeAccess,
+            ...storedInitiativeAccess,
+            ...(initiativeContour !== undefined && accessLevel !== undefined
+              ? { [initiativeContour.positionAccessField]: accessLevel as CollegiumInitiativeAccess }
+              : {}),
             directorAssignmentAccess: nextDirectorAssignmentAccess,
             boardAssignmentAccess: nextBoardAssignmentAccess,
             adminNavigationItems,
@@ -1787,7 +1783,7 @@ function mapPositionRow(row: PositionRow): AdminPositionSummary {
     ),
     railwayWagonAccess: readRailwayWagonAccess(capabilities, navigationItems),
     assignmentInboxAccess: readAssignmentInboxAccess(capabilities, navigationItems),
-    collegiumInitiativeAccess: readCollegiumInitiativeAccess(capabilities, navigationItems),
+    ...readInitiativePositionAccess(capabilities, navigationItems),
     showOverviewVisitors: readOverviewVisitorsAccess(capabilities),
     isProtected: row.is_protected === true || row.is_protected === 1,
     hasAdminRights:

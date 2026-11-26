@@ -28,6 +28,7 @@ test("position form edits working tabs while admin rights are managed separately
       "business.board_assignments",
       "business.collegium_assignments",
       "business.collegium_initiatives",
+      "business.manager_initiatives",
       "business.warehouse_1c",
       "business.railway_wagons",
       "business.settings",
@@ -99,7 +100,7 @@ test("position form edits working tabs while admin rights are managed separately
   // Режимы и уровни рабочих вкладок описаны одним каталогом.
   assert.deepEqual(
     Object.keys(navigationAccessLevels),
-    ["business.assignments", "business.director_assignments", "business.board_assignments", "business.railway_wagons", "business.collegium_initiatives"],
+    ["business.assignments", "business.director_assignments", "business.board_assignments", "business.railway_wagons", "business.collegium_initiatives", "business.manager_initiatives"],
   );
   // Задача 146: the director registry tab is either read-only or full control.
   assert.deepEqual(

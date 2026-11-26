@@ -1,6 +1,7 @@
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import type { DatabasePool } from "../db/pool.js";
-import type { CollegiumEffectGroupFact } from "../contracts/collegiumInitiatives.js";
+import type { CollegiumEffectGroupFact, InitiativeContourId } from "../contracts/collegiumInitiatives.js";
+import { readInitiativeTables } from "./initiativeTables.js";
 
 type GroupRow = RowDataPacket & {
   id: string;
@@ -41,11 +42,14 @@ function mapMember(row: MemberRow): CollegiumEffectGroupMember {
  * (блокирующее чтение) → инициативы по id; операции над одной инициативой
  * группу не блокируют.
  */
-export function createCollegiumEffectGroupsRepository(pool: DatabasePool) {
+export function createCollegiumEffectGroupsRepository(pool: DatabasePool, contourId: InitiativeContourId) {
+  const t = readInitiativeTables(contourId);
   return {
+    contourId,
+
     async readGroup(id: string, lock = false) {
       const [rows] = await pool.query<GroupRow[]>(
-        `select id, revision, fact from collegium_effect_groups where id = ?${lock ? " for update" : ""}`,
+        `select id, revision, fact from ${t.effectGroups} where id = ?${lock ? " for update" : ""}`,
         [id],
       );
       return rows[0] === undefined ? undefined : mapGroup(rows[0]);
@@ -53,7 +57,7 @@ export function createCollegiumEffectGroupsRepository(pool: DatabasePool) {
 
     async insertGroup(id: string, displayName: string, at: Date) {
       await pool.query(
-        `insert into collegium_effect_groups (id, revision, fact, updated_by_display_name, updated_at)
+        `insert into ${t.effectGroups} (id, revision, fact, updated_by_display_name, updated_at)
          values (?, 1, null, ?, ?)`,
         [id, displayName, at],
       );
@@ -62,7 +66,7 @@ export function createCollegiumEffectGroupsRepository(pool: DatabasePool) {
     /** Новая ревизия группы; `false` — ревизия уже сменилась. */
     async updateGroup(id: string, revision: number, fact: CollegiumEffectGroupFact | undefined, displayName: string, at: Date) {
       const [result] = await pool.query<ResultSetHeader>(
-        `update collegium_effect_groups
+        `update ${t.effectGroups}
          set revision = revision + 1, fact = ?, updated_by_display_name = ?, updated_at = ?
          where id = ? and revision = ?`,
         [fact === undefined ? null : JSON.stringify(fact), displayName, at, id, revision],
@@ -71,13 +75,13 @@ export function createCollegiumEffectGroupsRepository(pool: DatabasePool) {
     },
 
     async deleteGroup(id: string) {
-      await pool.query(`delete from collegium_effect_group_members where group_id = ?`, [id]);
-      await pool.query(`delete from collegium_effect_groups where id = ?`, [id]);
+      await pool.query(`delete from ${t.effectGroupMembers} where group_id = ?`, [id]);
+      await pool.query(`delete from ${t.effectGroups} where id = ?`, [id]);
     },
 
     async listMembers(groupId: string, lock = false) {
       const [rows] = await pool.query<MemberRow[]>(
-        `select group_id, initiative_id, effect_id, share_bp from collegium_effect_group_members
+        `select group_id, initiative_id, effect_id, share_bp from ${t.effectGroupMembers}
          where group_id = ? order by initiative_id, effect_id${lock ? " for update" : ""}`,
         [groupId],
       );
@@ -86,7 +90,7 @@ export function createCollegiumEffectGroupsRepository(pool: DatabasePool) {
 
     async findGroupOf(initiativeId: string, effectId: string): Promise<string | undefined> {
       const [rows] = await pool.query<MemberRow[]>(
-        `select group_id, initiative_id, effect_id, share_bp from collegium_effect_group_members
+        `select group_id, initiative_id, effect_id, share_bp from ${t.effectGroupMembers}
          where initiative_id = ? and effect_id = ? for update`,
         [initiativeId, effectId],
       );
@@ -94,10 +98,10 @@ export function createCollegiumEffectGroupsRepository(pool: DatabasePool) {
     },
 
     async replaceMembers(groupId: string, members: readonly CollegiumEffectGroupMember[]) {
-      await pool.query(`delete from collegium_effect_group_members where group_id = ?`, [groupId]);
+      await pool.query(`delete from ${t.effectGroupMembers} where group_id = ?`, [groupId]);
       for (const member of members) {
         await pool.query(
-          `insert into collegium_effect_group_members (group_id, initiative_id, effect_id, share_bp)
+          `insert into ${t.effectGroupMembers} (group_id, initiative_id, effect_id, share_bp)
            values (?, ?, ?, ?)`,
           [groupId, member.initiativeId, member.effectId, member.shareBp],
         );

@@ -40,7 +40,11 @@ import {
   type RailwayWagonAccess,
   type CollegiumInitiativeAccess,
   collegiumInitiativeAccessOptions,
-  collegiumInitiativesNavigationItem,
+  initiativeContourIds,
+  initiativeContours,
+  initiativeNavigationItems,
+  readInitiativeContourByNavigationItem,
+  type InitiativeContourId,
   type AdminAccountSummary,
   type AdminPositionSummary,
   type AdminDatabaseCellValue,
@@ -89,6 +93,7 @@ import {
   navigationAccessLevels,
   formatRailwayWagonAccess,
   defaultNavigationOrder,
+  initiativesMergedNavigation,
   navigationItemsByAccountType,
   nonAdminNavigationItems,
   shellCopy,
@@ -334,6 +339,7 @@ type BusinessTab =
   | "laboratory_review"
   | "assignments"
   | "collegium_initiatives"
+  | "manager_initiatives"
   | "personnel"
   | "warehouse_1c"
   | "railway_wagons"
@@ -358,6 +364,7 @@ const navigationByBusinessTab: Record<BusinessTab, AccountNavigationItem> = {
   laboratory_review: "business.laboratory_review",
   assignments: "business.assignments",
   collegium_initiatives: "business.collegium_initiatives",
+  manager_initiatives: "business.manager_initiatives",
   personnel: "business.personnel",
   warehouse_1c: "business.warehouse_1c",
   railway_wagons: "business.railway_wagons",
@@ -365,6 +372,16 @@ const navigationByBusinessTab: Record<BusinessTab, AccountNavigationItem> = {
   user_actions: "business.user_actions",
   dispatcher_form: "business.dispatcher_form",
 };
+
+/** Вкладка раздела по контуру инициатив; запись по всем контурам не даёт забыть новый. */
+const businessTabByInitiativeContour = {
+  collegium: "collegium_initiatives",
+  managers: "manager_initiatives",
+} as const satisfies Record<InitiativeContourId, BusinessTab>;
+
+function readInitiativeContourIdByTab(tab: BusinessTab): InitiativeContourId | undefined {
+  return initiativeContourIds.find((contourId) => businessTabByInitiativeContour[contourId] === tab);
+}
 
 const navigationByAdminTab: Record<AdminTab, AccountNavigationItem> = {
   account_preview: "admin.account_preview",
@@ -692,6 +709,42 @@ function buildNavigationItems(
     });
 }
 
+/**
+ * Задача 153: когда доступны оба контура инициатив, панель показывает один пункт
+ * «Инициативы» на месте первого из них по серверному порядку. Он активен, пока
+ * открыта любая из двух вкладок, и ведёт в контур, открытый последним
+ * (`lastOpenedItemId`), иначе в контур первого пункта. Вкладки, экраны и права
+ * остаются раздельными: сливается только отображение. Заблокированные пункты
+ * (типовой предпросмотр) не участвуют.
+ */
+export function mergeInitiativeNavigationItems(
+  items: readonly NavigationItem[],
+  lastOpenedItemId?: AccountNavigationItem,
+): NavigationItem[] {
+  const contourItems = items.filter(
+    (item) =>
+      item.state !== "locked" &&
+      (initiativeNavigationItems as readonly string[]).includes(item.id),
+  );
+  if (contourItems.length < 2) {
+    return [...items];
+  }
+
+  const [first] = contourItems;
+  const target = contourItems.find((item) => item.id === lastOpenedItemId) ?? first;
+  const merged: NavigationItem = {
+    ...first,
+    id: target.id,
+    label: initiativesMergedNavigation.label,
+    description: initiativesMergedNavigation.description,
+    state: contourItems.some((item) => item.state === "active") ? "active" : "pending",
+  };
+
+  return items.flatMap((item) =>
+    item === first ? [merged] : contourItems.includes(item) ? [] : [item],
+  );
+}
+
 function getBusinessTabForNavigationItem(item: NavigationItem): BusinessTab | undefined {
   switch (item.id) {
     case "business.overview":
@@ -712,6 +765,7 @@ function getBusinessTabForNavigationItem(item: NavigationItem): BusinessTab | un
       return "laboratory_review";
     case "business.assignments": return "assignments";
     case "business.collegium_initiatives": return "collegium_initiatives";
+    case "business.manager_initiatives": return "manager_initiatives";
     case "business.personnel": return "personnel";
     case "business.warehouse_1c":
       return "warehouse_1c";
@@ -2253,6 +2307,11 @@ export default function App() {
             isDataEntrySubmitting={isVisibleDataEntrySubmitting}
             onDataEntrySubmit={handleVisibleDataEntrySubmit}
             ownerTab={visibleOwnerTab}
+            onOwnerTabChange={
+              viewedProfile !== undefined
+                ? handleAdminViewedOwnerTabNavigation
+                : handleOwnerTabNavigation
+            }
             adminTab={adminTab}
             workspaceKind={visibleWorkspaceKind}
             dispatcherFeed={dispatcherFeed}
@@ -2865,15 +2924,26 @@ export function SideRail({
   const railRef = useRef<HTMLElement>(null);
   const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
   const drawerMenuButtonRef = useRef<HTMLButtonElement>(null);
+  // Контур инициатив, открытый последним: слитый пункт меню ведёт в него.
+  const lastInitiativeItemRef = useRef<AccountNavigationItem | undefined>(undefined);
+  if (workspaceKind === "business") {
+    const openedItem = navigationByBusinessTab[ownerTab];
+    if ((initiativeNavigationItems as readonly string[]).includes(openedItem)) {
+      lastInitiativeItemRef.current = openedItem;
+    }
+  }
   const navigationItems = navigationOrderLoadState.status === "ready"
-    ? buildNavigationItems(
-        profile,
-        ownerTab,
-        adminTab,
-        workspaceKind,
-        navigationOrder,
-        navigationLabels,
-        lockedNavigationItems,
+    ? mergeInitiativeNavigationItems(
+        buildNavigationItems(
+          profile,
+          ownerTab,
+          adminTab,
+          workspaceKind,
+          navigationOrder,
+          navigationLabels,
+          lockedNavigationItems,
+        ),
+        lastInitiativeItemRef.current,
       )
     : [];
 
@@ -3148,6 +3218,7 @@ function RoleWorkspace({
   isDataEntrySubmitting,
   onDataEntrySubmit,
   ownerTab,
+  onOwnerTabChange,
   adminTab,
   workspaceKind,
   dispatcherFeed,
@@ -3182,6 +3253,7 @@ function RoleWorkspace({
   isDataEntrySubmitting: boolean;
   onDataEntrySubmit: DataEntrySubmitHandler;
   ownerTab: BusinessTab;
+  onOwnerTabChange: (tab: BusinessTab) => void;
   adminTab: AdminTab;
   workspaceKind: WorkspaceKind;
   dispatcherFeed: DispatcherFeedLoadState;
@@ -3290,7 +3362,22 @@ function RoleWorkspace({
   }
   // Viewing and creating every registry live in «Поручения»; registry tabs only carry the rights.
   if (effectiveOwnerTab === "assignments") return <AssignmentsSection profile={profile} onShowToast={onShowToast} requestedSection={requestedAssignmentsSection} />;
-  if (effectiveOwnerTab === "collegium_initiatives") return <CollegiumInitiativesWorkspace profile={profile} onShowToast={onShowToast} />;
+  if (effectiveOwnerTab === "collegium_initiatives" || effectiveOwnerTab === "manager_initiatives") {
+    const initiativeContourId = readInitiativeContourIdByTab(effectiveOwnerTab);
+    if (initiativeContourId === undefined) return null;
+    // Переключатель контуров виден только тому, кому доступны оба; он меняет вкладку раздела.
+    const availableContourIds = initiativeContourIds.filter((contourId) =>
+      profile.activeAccess.navigationItems.includes(initiativeContours[contourId].navigationItem));
+    return (
+      <CollegiumInitiativesWorkspace
+        contourId={initiativeContourId}
+        contourIds={availableContourIds}
+        profile={profile}
+        onContourChange={(contourId) => onOwnerTabChange(businessTabByInitiativeContour[contourId])}
+        onShowToast={onShowToast}
+      />
+    );
+  }
   if (effectiveOwnerTab === "personnel") return <PersonnelWorkspace onShowToast={onShowToast} />;
   if (effectiveOwnerTab === "production") {
     return <ProductionWorkspace onShowToast={onShowToast} />;
@@ -11529,6 +11616,7 @@ type AdminPositionFormState = {
   boardAssignmentAccess: BoardAssignmentAccess;
   railwayWagonAccess: RailwayWagonAccess;
   collegiumInitiativeAccess: CollegiumInitiativeAccess;
+  managerInitiativeAccess: CollegiumInitiativeAccess;
   showOverviewVisitors: boolean;
   /** Админские разделы; меняет только главный администратор отдельным запросом. */
   adminNavigationItems: AccountNavigationItem[];
@@ -11544,6 +11632,7 @@ const emptyAdminPositionForm: AdminPositionFormState = {
   boardAssignmentAccess: "none",
   railwayWagonAccess: "none",
   collegiumInitiativeAccess: "none",
+  managerInitiativeAccess: "none",
   showOverviewVisitors: false,
   adminNavigationItems: [],
 };
@@ -11563,6 +11652,7 @@ function readPositionFormAccess(
     boardAssignmentAccess: position.boardAssignmentAccess,
     railwayWagonAccess: position.railwayWagonAccess,
     collegiumInitiativeAccess: position.collegiumInitiativeAccess,
+    managerInitiativeAccess: position.managerInitiativeAccess,
     showOverviewVisitors: position.showOverviewVisitors,
     adminNavigationItems: [...(position.adminNavigationItems ?? [])],
   };
@@ -11649,9 +11739,10 @@ function formatPositionNavigationItem(
     return `${label} — ${formatRailwayWagonAccess(position.railwayWagonAccess)}`;
   }
 
-  if (navigationItemId === collegiumInitiativesNavigationItem) {
+  const initiativeContour = readInitiativeContourByNavigationItem(navigationItemId);
+  if (initiativeContour !== undefined) {
     const level = collegiumInitiativeAccessOptions.find(
-      ({ id }) => id === position.collegiumInitiativeAccess,
+      ({ id }) => id === position[initiativeContour.positionAccessField],
     )?.label;
     return level === undefined ? label : `${label} — ${level}`;
   }
@@ -12100,14 +12191,12 @@ function AdminAccountsWorkspace({
       };
     }
 
-    if (navigationItemId === collegiumInitiativesNavigationItem) {
+    const initiativeContour = readInitiativeContourByNavigationItem(navigationItemId);
+    if (initiativeContour !== undefined) {
+      const field = initiativeContour.positionAccessField;
       return {
-        collegiumInitiativeAccess: !isChecked
-          ? "none"
-          : current.collegiumInitiativeAccess === "none"
-            ? "view"
-            : current.collegiumInitiativeAccess,
-      };
+        [field]: !isChecked ? "none" : current[field] === "none" ? "view" : current[field],
+      } as Partial<AdminPositionFormState>;
     }
 
     return {};
@@ -12141,12 +12230,11 @@ function AdminAccountsWorkspace({
         value={positionForm.assignmentInboxAccess} disabled={isSubmitting || !hasTab}
         onChange={assignmentInboxAccess => setPositionForm(current => ({ ...current, assignmentInboxAccess }))} />;
     }
-    const isCollegiumInitiatives =
-      navigationItemId === collegiumInitiativesNavigationItem;
+    const initiativeContour = readInitiativeContourByNavigationItem(navigationItemId);
     const isDirectorAssignments =
       navigationItemId === assignmentRegistries.director.navigationItem;
-    const value = isCollegiumInitiatives
-      ? positionForm.collegiumInitiativeAccess
+    const value = initiativeContour !== undefined
+      ? positionForm[initiativeContour.positionAccessField]
       : isDirectorAssignments
         ? positionForm.directorAssignmentAccess
         : positionForm.boardAssignmentAccess;
@@ -12159,10 +12247,10 @@ function AdminAccountsWorkspace({
           value={value === "none" ? "view" : value}
           onChange={(event) => {
             const level = event.currentTarget.value;
-            setPositionForm((current) => isCollegiumInitiatives
+            setPositionForm((current) => initiativeContour !== undefined
               ? {
                   ...current,
-                  collegiumInitiativeAccess: level as CollegiumInitiativeAccess,
+                  [initiativeContour.positionAccessField]: level as CollegiumInitiativeAccess,
                 }
               : isDirectorAssignments
                 ? {
@@ -12200,6 +12288,7 @@ function AdminAccountsWorkspace({
       boardAssignmentAccess: positionForm.boardAssignmentAccess,
       railwayWagonAccess: positionForm.railwayWagonAccess,
       collegiumInitiativeAccess: positionForm.collegiumInitiativeAccess,
+      managerInitiativeAccess: positionForm.managerInitiativeAccess,
       showOverviewVisitors: positionForm.showOverviewVisitors,
     };
     const result = positionForm.id === undefined
@@ -13658,9 +13747,11 @@ function AdminAccountsWorkspace({
                     const hasAccess = position.navigationItems.includes(
                       selectedPositionNavigationItem,
                     );
-                    const level = selectedPositionNavigationItem ===
-                        collegiumInitiativesNavigationItem
-                      ? position.collegiumInitiativeAccess
+                    const initiativeContour = readInitiativeContourByNavigationItem(
+                      selectedPositionNavigationItem,
+                    );
+                    const level = initiativeContour !== undefined
+                      ? position[initiativeContour.positionAccessField]
                       : selectedPositionNavigationItem ===
                           assignmentRegistries.director.navigationItem
                         ? readDirectorAssignmentAccess(position.capabilities, position.navigationItems)
