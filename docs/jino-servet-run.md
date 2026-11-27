@@ -364,6 +364,37 @@ npm --workspace server run auth:create-user
 Backend автоматически назначает всем неадминистративным аккаунтам общий
 organization scope; дополнительные scope ID и переменные бизнеса не используются.
 
+## Выдача вкладок должностям из консоли сервера
+
+Команда повторяет в production настройку доступа, проверенную в test: то же, что
+`Учётные записи → Должности → Доступ по вкладке` и флажок рассылки в
+`Учётные записи → Уведомления`, с теми же проверками, отзывом сессий и записью в
+журнал действий (актор «Консоль сервера»).
+
+```bash
+cd ~/domains/test.smb.aonmou.ru/app   # затем то же в ~/domains/smb.aonmou.ru/app
+
+# Сначала без --apply: команда покажет должности и их текущее состояние.
+npm --workspace server run positions:set-tab -- \
+  --tab business.manager_initiatives --level participant \
+  --all-positions --notification manager_initiatives
+
+# Выполнить.
+npm --workspace server run positions:set-tab -- \
+  --tab business.manager_initiatives --level participant \
+  --all-positions --notification manager_initiatives --apply
+
+# Отдельным должностям — другой уровень (коды должностей через запятую).
+npm --workspace server run positions:set-tab -- \
+  --tab business.manager_initiatives --level chair --positions general_director --apply
+```
+
+`--all-positions` — все должности, кроме системного администратора; `--disable`
+снимает вкладку; без `--level` у должности сохраняется текущий уровень.
+`--notification` только разрешает тип рассылки: Email и MAX каждый сотрудник
+включает сам в `Настройках`. Аккаунтам изменённых должностей придётся войти заново.
+Повторный запуск с теми же аргументами ничего не меняет.
+
 ## Экземпляр другой организации: «Вектор Деметра» (задачи 147–148)
 
 Каждая организация — отдельный сайт со своей БД из того же кода. Для Деметры:

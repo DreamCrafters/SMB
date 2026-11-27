@@ -115,6 +115,11 @@ export type PositionNavigationAccessActor = {
   userId: string;
   /** Trusted server decision; never read from a request payload. */
   isDevRootAdmin: boolean;
+  /**
+   * Консоль сервера (`positions:set-tab`): действие выполняет не аккаунт, поэтому
+   * сохранённый root-признак не перечитывается. Только из CLI, никогда из запроса.
+   */
+  isServerConsole?: boolean;
 };
 
 export type PositionNavigationAccessChange = {
@@ -869,8 +874,8 @@ export function createAccountsRepository(
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();
-      const isSyntheticDevAdmin = actor.isDevRootAdmin;
-      if (!isSyntheticDevAdmin) {
+      const hasTrustedRootAuthority = actor.isDevRootAdmin || actor.isServerConsole === true;
+      if (!hasTrustedRootAuthority) {
         const [actorRows] = await connection.query<
           RootAdminMutationActorRow[]
         >(

@@ -3,9 +3,9 @@ import { AccountPreviewError, buildConcreteAccountPreview } from "../domain/acco
 import { BoardAssignmentPdfError, selectBoardAssignmentsForPdf } from "../domain/boardAssignmentPdf.js";
 import { renderBoardAssignmentsPdf } from "../integrations/boardAssignmentsPdf.js";
 import { renderDirectorAssignmentsPdf } from "../integrations/directorAssignmentsPdf.js";
-import { assignmentInboxNavigationItem, assignmentInboxSourceOptions, assignmentRegistries, directorAssignmentAccessOptions, isAssignmentInboxAccess, isDirectorAssignmentAccess, type AssignmentRegistryId } from "../contracts/directorAssignments.js";
+import { assignmentInboxNavigationItem, assignmentRegistries, isAssignmentInboxAccess, isDirectorAssignmentAccess, type AssignmentRegistryId } from "../contracts/directorAssignments.js";
 import type { DirectorAssignmentsService } from "../domain/directorAssignmentsService.js";
-import { collegiumAttachmentLimits, collegiumInitiativeAccessOptions, initiativeContourIds, initiativeContours, initiativeNavigationItems, isCollegiumInitiativeAccess, readInitiativeContourByAssignmentRegistry, type InitiativeContourId, type InitiativePositionAccess } from "../contracts/collegiumInitiatives.js";
+import { collegiumAttachmentLimits, initiativeContourIds, initiativeContours, isCollegiumInitiativeAccess, readInitiativeContourByAssignmentRegistry, type InitiativeContourId, type InitiativePositionAccess } from "../contracts/collegiumInitiatives.js";
 import type { CollegiumInitiativesService } from "../domain/collegiumInitiativesService.js";
 import type { CollegiumMeetingsService } from "../domain/collegiumMeetingsService.js";
 import type { CollegiumSettingsService } from "../domain/collegiumSettingsService.js";
@@ -47,8 +47,6 @@ import {
   hasAdminNavigationItems,
   hasSameAdminNavigationItems,
   isBoardAssignmentAccess,
-  isNavigationAccessLevel,
-  nonAdminNavigationItems,
   resolveCapabilitiesForNavigationLevel,
   resolveCapabilitiesForPosition,
   resolveMaximumCapabilitiesForNavigation,
@@ -56,6 +54,14 @@ import {
   validateAdminNavigationItems,
   type NavigationAccessLevel,
 } from "../domain/accountAccessConfiguration.js";
+import {
+  buildPositionNavigationAccessAuditEvent,
+  buildPositionNotificationPermissionAuditEvent,
+  readNavigationAccessLevelLabel,
+  readNavigationItemLabel,
+  readNotificationTypeLabel,
+  validatePositionNavigationAccessRequest,
+} from "../domain/positionNavigationAccess.js";
 import { createInstanceAccountsView, createInstanceNavigationOrderView } from "../repositories/instanceViews.js";
 import {
   applyInstanceProfile,
@@ -220,7 +226,6 @@ import {
   buildGeneralDirectorBoardMeetingReminder,
   buildGeneralDirectorLoginNotifications,
   isNotificationType,
-  notificationTypes,
   isInstanceNotificationType,
   validateAdminNotificationSettingRequest,
   validateNotificationContactsRequest,
@@ -2762,7 +2767,6 @@ async function handleNotificationSettingsRequest({
       });
       return;
     }
-    const notificationLabel = readNotificationTypeLabel(type);
     const updated: PositionNotificationSettings | undefined =
       await runAuditedMutation({
         transaction: databaseTransaction,
@@ -2772,26 +2776,11 @@ async function handleNotificationSettingsRequest({
           type,
           ...validation.value,
         }),
-        buildEvent: (result) => result === undefined
-          ? undefined
-          : {
-              actor: buildAuditActor(access.profile),
-              category: "administration",
-              action: "admin.position_notification_permission_update",
-              summary: `Изменено разрешение рассылки для должности «${result.positionDisplayName}»`,
-              details: [
-                { label: "Должность", value: result.positionDisplayName },
-                { label: "Рассылка", value: notificationLabel },
-                {
-                  label: "Доступ должности",
-                  value: validation.value.adminEnabled
-                    ? "Включён"
-                    : "Выключен",
-                },
-              ],
-              targetType: "account_position",
-              targetId: position,
-            },
+        buildEvent: (result) => buildPositionNotificationPermissionAuditEvent(
+          buildAuditActor(access.profile),
+          { position, type, adminEnabled: validation.value.adminEnabled },
+          result,
+        ),
       });
     if (updated === undefined) {
       sendJson(res, 404, {
@@ -2907,10 +2896,6 @@ async function notifyAccountDeliverySafely(
   } catch (error) {
     console.warn(`account_notifications.${context}_failed`, error);
   }
-}
-
-function readNotificationTypeLabel(type: NotificationType) {
-  return notificationTypes.find(({ id }) => id === type)?.label ?? type;
 }
 
 async function handleBoardAssignmentsRequest({
@@ -10669,65 +10654,6 @@ function buildPositionAuditDetails(position: AdminPositionSummary) {
   ];
 }
 
-/** Короткая подпись уровня для журнала действий; UI держит свои формулировки. */
-function readNavigationAccessLevelLabel(
-  navigationItem: AccountNavigationItem,
-  level: NavigationAccessLevel,
-): string {
-  if (Array.isArray(level)) {
-    return (level as string[])
-      .map((role) => readNavigationAccessLevelLabel(navigationItem, role as NavigationAccessLevel))
-      .join(", ");
-  }
-  const labels: Record<string, string> = {
-    "business.board_assignments:view": "Только просмотр",
-    "business.board_assignments:create": "Создание поручений",
-    "business.board_assignments:review": "Приёмка",
-    "business.railway_wagons:view": "Только просмотр",
-    "business.railway_wagons:sales": "Менеджер по продажам",
-    "business.railway_wagons:carrier": "Сотрудник по работе с РЖД",
-    "business.railway_wagons:logistics": "Директор по логистике",
-    "business.railway_wagons:dispatcher": "Диспетчер",
-    ...Object.fromEntries(assignmentInboxSourceOptions.map(({ id, label }) => [`${assignmentInboxNavigationItem}:${id}`, label])),
-    ...Object.fromEntries(directorAssignmentAccessOptions.map(({ id, label }) => [`${assignmentRegistries.director.navigationItem}:${id}`, label])),
-    ...Object.fromEntries(initiativeNavigationItems.flatMap((initiativeItem) => collegiumInitiativeAccessOptions.map(({ id, label }) => [`${initiativeItem}:${id}`, label]))),
-  };
-
-  return labels[`${navigationItem}:${level}`] ?? level;
-}
-
-function readNavigationItemLabel(item: AccountNavigationItem) {
-  const labels: Record<AccountNavigationItem, string> = {
-    "admin.account_preview": "Предпросмотр",
-    "admin.accounts": "Учётные записи",
-    "admin.navigation": "Вкладки",
-    "admin.database": "БД",
-    "admin.user_actions": "Действия пользователей",
-    "business.overview": "Обзор",
-    "business.dispatcher": "Диспетчерская",
-    "business.production": "Производство",
-    "business.work": "Работа",
-    "business.user_actions": "Действия пользователей",
-    "business.production_plan": "План выработки",
-    "business.refractory_shop": "Огнеупорный цех",
-    "business.laboratory_results": "Результаты испытаний",
-    "business.laboratory_review": "Лаборатория",
-    "business.assignments": "Поручения",
-    "business.board_assignments": "Поручения Совета директоров",
-    "business.director_assignments": "Поручения генерального директора",
-    "business.collegium_assignments": "Поручения Коллегии",
-    "business.collegium_initiatives": initiativeContours.collegium.title,
-    "business.manager_initiatives": initiativeContours.managers.title,
-    "business.personnel": "Сотрудники",
-    "business.warehouse_1c": "Склад 1С",
-    "business.railway_wagons": "ЖД Вагоны",
-    "business.settings": "Настройки",
-    "business.dispatcher_form": "Форма",
-  };
-
-  return labels[item];
-}
-
 /**
  * Интеграция с 1С: приёмник выгрузки остатков. Отправитель — служба 1С по
  * расписанию, поэтому здесь нет сессии и CSRF-защиты — доступ даёт общий ключ
@@ -13449,40 +13375,7 @@ async function handleAdminAccountsRequest({
               },
             ),
             buildEvent: (updated) =>
-              updated === undefined || updated.positions.length === 0
-                ? undefined
-                : {
-                    actor: buildAuditActor(access.profile),
-                    category: "administration",
-                    action: "admin.position_navigation_access_update",
-                    summary: updated.accessLevel === undefined
-                      ? `${updated.enabled ? "Включён" : "Отключён"} доступ к вкладке «${readNavigationItemLabel(updated.navigationItem)}»`
-                      : `Назначен уровень «${readNavigationAccessLevelLabel(updated.navigationItem, updated.accessLevel)}» на вкладке «${readNavigationItemLabel(updated.navigationItem)}»`,
-                    details: [
-                      {
-                        label: "Вкладка",
-                        value: readNavigationItemLabel(updated.navigationItem),
-                      },
-                      {
-                        label: "Доступ",
-                        value: updated.enabled ? "Включён" : "Отключён",
-                      },
-                      ...(updated.accessLevel === undefined ? [] : [{
-                        label: "Уровень",
-                        value: readNavigationAccessLevelLabel(
-                          updated.navigationItem,
-                          updated.accessLevel,
-                        ),
-                      }]),
-                      {
-                        label: "Должности",
-                        value: updated.positions
-                          .map((position) => position.displayName)
-                          .join(", "),
-                      },
-                    ],
-                    targetType: "account_position",
-                  },
+              buildPositionNavigationAccessAuditEvent(buildAuditActor(access.profile), updated),
           });
           break;
         } catch (error) {
@@ -14237,91 +14130,6 @@ function validatePositionOrderRequest(input: unknown):
   return {
     ok: true,
     value: { positionIds: positionIds as string[] },
-  };
-}
-
-function validatePositionNavigationAccessRequest(input: unknown, instance?: InstanceNavigation):
-  | {
-      ok: true;
-      value: {
-        navigationItem: AccountNavigationItem;
-        positionIds: string[];
-        enabled: boolean;
-        accessLevel?: NavigationAccessLevel;
-      };
-    }
-  | { ok: false; errors: string[] } {
-  if (!isRecord(input) || Array.isArray(input)) {
-    return { ok: false, errors: ["Payload must be a JSON object."] };
-  }
-
-  const unknownFields = Object.keys(input).filter(
-    (key) =>
-      key !== "navigationItem" &&
-      key !== "positionIds" &&
-      key !== "enabled" &&
-      key !== "accessLevel",
-  );
-  const navigationItem = input.navigationItem;
-  const positionIds = Array.isArray(input.positionIds)
-    ? input.positionIds
-    : [];
-  const errors: string[] = [];
-
-  if (unknownFields.length > 0) {
-    errors.push("Запрос содержит неизвестные поля.");
-  }
-  if (
-    !isAccountNavigationItem(navigationItem) ||
-    !nonAdminNavigationItems.includes(navigationItem)
-  ) {
-    errors.push("Выберите рабочую вкладку.");
-  }
-  if (
-    positionIds.length === 0 ||
-    !positionIds.every(
-      (id) => typeof id === "string" && id.trim().length > 0,
-    )
-  ) {
-    errors.push("Выберите хотя бы одну должность.");
-  } else if (new Set(positionIds).size !== positionIds.length) {
-    errors.push("Каждая должность должна встречаться в списке один раз.");
-  }
-  if (typeof input.enabled !== "boolean") {
-    errors.push("enabled must be a boolean.");
-  }
-  // Уровень имеет смысл только вместе с выданной вкладкой и только у вкладок,
-  // где доступ вообще делится на уровни.
-  if (
-    input.accessLevel !== undefined &&
-    (input.enabled !== true ||
-      !isAccountNavigationItem(navigationItem) ||
-      !isNavigationAccessLevel(navigationItem, input.accessLevel))
-  ) {
-    errors.push("Выберите уровень доступа, доступный этой вкладке.");
-  }
-  if (isAccountNavigationItem(navigationItem) && !isInstanceNavigationItem(instance, navigationItem)) {
-    errors.push("Такого раздела нет в этом экземпляре.");
-  }
-  if (
-    errors.length > 0 ||
-    !isAccountNavigationItem(navigationItem) ||
-    !nonAdminNavigationItems.includes(navigationItem) ||
-    typeof input.enabled !== "boolean"
-  ) {
-    return { ok: false, errors };
-  }
-
-  return {
-    ok: true,
-    value: {
-      navigationItem,
-      positionIds: positionIds as string[],
-      enabled: input.enabled,
-      ...(isNavigationAccessLevel(navigationItem, input.accessLevel)
-        ? { accessLevel: input.accessLevel }
-        : {}),
-    },
   };
 }
 

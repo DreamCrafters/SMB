@@ -472,6 +472,60 @@ test("setPositionNavigationAccess lets synthetic dev admin clear an admin-rights
   }]);
 });
 
+test("setPositionNavigationAccess trusts the server console without an app_users row", async () => {
+  const writes: string[] = [];
+  const connection = {
+    async beginTransaction() {},
+    async commit() {},
+    async rollback() {},
+    release() {},
+    async query(sql: string) {
+      const normalized = sql.replace(/\s+/g, " ").trim();
+      if (normalized.startsWith("select is_root_admin, status from app_users")) {
+        throw new Error("The server console is not an account and must not be looked up.");
+      }
+      if (normalized.startsWith("select positions.id, positions.display_name")) {
+        return [[{
+          id: "position-manager",
+          display_name: "Руководитель",
+          account_type: "business_owner",
+          navigation_items: JSON.stringify(["business.settings"]),
+          capabilities: JSON.stringify(["business.manage_notification_settings"]),
+          is_protected: 0,
+          is_admin_protected: 0,
+          created_at: "2026-08-10T00:00:00.000Z",
+          usage_count: 1,
+        }], []];
+      }
+      if (!normalized.startsWith("select")) {
+        writes.push(normalized.split(" ").slice(0, 3).join(" "));
+      }
+      return [[], []];
+    },
+  };
+  const pool = {
+    async getConnection() { return connection; },
+  } as unknown as DatabasePool;
+
+  const result = await createAccountsRepository(pool).setPositionNavigationAccess({
+    navigationItem: "business.manager_initiatives",
+    positionIds: ["position-manager"],
+    enabled: true,
+    accessLevel: "participant",
+  }, {
+    userId: "system-server-console",
+    isDevRootAdmin: false,
+    isServerConsole: true,
+  });
+
+  assert.deepEqual(result?.positions, [{ id: "position-manager", displayName: "Руководитель" }]);
+  assert.equal(result?.accessLevel, "participant");
+  // The same writes as on the site: the position, its accesses and the revoked sessions.
+  assert.ok(writes.includes("update account_positions set"));
+  assert.ok(writes.includes("update account_accesses accesses"));
+  assert.ok(writes.some((write) => write.startsWith("delete sessions from")));
+});
+
 test("setPositionNavigationAccess rechecks the original admin under lock", async () => {
   let didReadPositions = false;
   let didRollback = false;
