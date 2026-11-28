@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   collegiumActionsRequiringComment,
+  collegiumAgendaEventLabels,
   collegiumResultConclusionLabels,
   collegiumResultConclusions,
   collegiumSummaryStatusLabels,
@@ -47,7 +48,7 @@ import { EffectControlSection, RoleAssignmentPanel } from "./CollegiumEffectCont
 import { LoadingIndicator } from "./LoadingIndicator";
 import { ManagedTable } from "./ManagedTable";
 import { TableCell, TableHeader } from "./TableCell";
-import { downloadCollegiumFile } from "./services/collegiumInitiatives";
+import { CollegiumInitiativesRequestError, downloadCollegiumFile } from "./services/collegiumInitiatives";
 import type { ShowToast } from "./services/toastStack";
 import { readShortUserMessage } from "./services/userFacingMessages";
 import {
@@ -905,8 +906,9 @@ function WorkflowPanel({
   onShowToast: ShowToast;
 }) {
   const { api, contour } = useInitiativeContour();
-  const { initiative, actions, missingAdmissionFields } = detail;
+  const { initiative, actions, missingAdmissionFields, canAcceptDirectly } = detail;
   const [pendingAction, setPendingAction] = useState<CollegiumInitiativeAction>();
+  const [isAccepting, setIsAccepting] = useState(false);
   const [comment, setComment] = useState("");
   const [remarks, setRemarks] = useState("");
   const [responsibleId, setResponsibleId] = useState("");
@@ -920,6 +922,7 @@ function WorkflowPanel({
   const rework = initiative.workflow.rework;
 
   function startAction(action: CollegiumInitiativeAction) {
+    setIsAccepting(false);
     setPendingAction(action);
     setComment("");
     setMessage("");
@@ -999,7 +1002,7 @@ function WorkflowPanel({
           </div>
         )
       ) : null}
-      {actions.length === 0 ? null : (
+      {actions.length === 0 && !canAcceptDirectly ? null : (
         <div className="collegium-form-actions">
           {actions.map((action) => (
             <button
@@ -1012,8 +1015,40 @@ function WorkflowPanel({
               {collegiumInitiativeActionLabels[action]}
             </button>
           ))}
+          {canAcceptDirectly ? (
+            <button
+              className="secondary-button"
+              disabled={isSaving}
+              type="button"
+              onClick={() => {
+                setPendingAction(undefined);
+                setIsAccepting(true);
+              }}
+            >
+              Принять без заседания
+            </button>
+          ) : null}
         </div>
       )}
+      {canAcceptDirectly && isAccepting ? (
+        <AssignmentFromInitiativeForm
+          acceptsDirectly
+          detail={detail}
+          people={people}
+          onCancel={() => setIsAccepting(false)}
+          onConflict={() => {
+            // Решение принимается по карточке, которую председатель видел: показываем новую.
+            setIsAccepting(false);
+            onShowToast("Инициатива изменилась", "Карточка обновлена — проверьте её и повторите решение.", "warning");
+            onChanged();
+          }}
+          onCreated={(number) => {
+            setIsAccepting(false);
+            onShowToast("Инициатива принята в работу", `${initiative.number} · поручение ${number}`, "success");
+            onChanged();
+          }}
+        />
+      ) : null}
       {pendingAction === undefined ? null : (
         <form className="collegium-action-form" noValidate onSubmit={submit}>
           <strong>{collegiumInitiativeActionLabels[pendingAction]}</strong>
@@ -1142,6 +1177,7 @@ function ImplementationSection({
   const { initiative, linkedAssignments, canCreateAssignments, canRecordResult, summaryStatus } = detail;
   const result = initiative.workflow.result;
   const confirmation = initiative.workflow.effectConfirmation;
+  const directAcceptance = initiative.workflow.directAcceptance;
   const [isCreating, setIsCreating] = useState(false);
   const [isEditingResult, setIsEditingResult] = useState(false);
   if (
@@ -1160,6 +1196,11 @@ function ImplementationSection({
           {collegiumSummaryStatusLabels[summaryStatus]}
         </span>
       </h4>
+      {directAcceptance === undefined ? null : (
+        <p className="collegium-note">
+          {`${collegiumAgendaEventLabels.direct_acceptance}: ${directAcceptance.acceptedByDisplayName}, ${formatDate(directAcceptance.acceptedOn)}, поручение ${directAcceptance.assignmentNumber}.`}
+        </p>
+      )}
       {initiative.workflow.lastDecision === undefined ? null : (
         <p className="collegium-note">
           {`Решение ${contour.terms.bodyGenitive}: ${collegiumDecisionLabels[initiative.workflow.lastDecision.decision]}, протокол № ${initiative.workflow.lastDecision.protocolNumber} от ${formatDate(initiative.workflow.lastDecision.meetingDate)}, вопрос ${initiative.workflow.lastDecision.itemOrder}.`}
@@ -1271,20 +1312,28 @@ function ImplementationSection({
 function AssignmentFromInitiativeForm({
   detail,
   people,
+  acceptsDirectly = false,
   onCancel,
+  onConflict,
   onCreated,
 }: {
   detail: CollegiumInitiativeDetailResponse;
   people: CollegiumPerson[];
+  /** Задача 154: поручением председатель принимает идею без заседания. */
+  acceptsDirectly?: boolean;
   onCancel: () => void;
+  /** Инициатива изменилась, пока председатель решал: сервер отказал, карточку нужно перечитать. */
+  onConflict?: () => void;
   onCreated: (number: string) => void;
 }) {
-  const { api, registry } = useInitiativeContour();
+  const { api, registry, labels } = useInitiativeContour();
   const { initiative } = detail;
   const card = initiative.card;
   const decision = initiative.workflow.lastDecision;
   // Поля протокола есть только у реестра с протоколом (Коллегия); у остальных их быть не должно.
   const protocol = registry.hasProtocol ? decision : undefined;
+  // Ревизия на момент открытия формы: карточка, перечитанная позже, требует нового решения.
+  const [acceptedRevision] = useState(initiative.revision);
   const peopleIndex = usePeopleIndex(people);
   const [summary, setSummary] = useState(`По инициативе ${initiative.number} «${card.title}»: `);
   const [responsibleId, setResponsibleId] = useState(card.executorId);
@@ -1334,10 +1383,15 @@ function AssignmentFromInitiativeForm({
             }
           : {}),
         sourceInitiativeId: initiative.id,
-      }, `Создано из инициативы ${initiative.number}`);
+      }, `Создано из инициативы ${initiative.number}`, acceptsDirectly ? acceptedRevision : undefined);
       onCreated(assignment.number);
     } catch (error) {
-      setMessage(readShortUserMessage(error instanceof Error ? error.message : "", "Не удалось создать поручение."));
+      const text = readShortUserMessage(error instanceof Error ? error.message : "", "Не удалось создать поручение.");
+      if (acceptsDirectly && onConflict !== undefined && error instanceof CollegiumInitiativesRequestError && error.status === 409) {
+        onConflict();
+      } else {
+        setMessage(text);
+      }
     } finally {
       setIsSaving(false);
     }
@@ -1345,7 +1399,14 @@ function AssignmentFromInitiativeForm({
 
   return (
     <form className="collegium-action-form" noValidate onSubmit={submit}>
-      <strong>{`Поручение ${registry.ownerGenitive} по инициативе`}</strong>
+      <strong>
+        {acceptsDirectly ? "Принять без заседания" : `Поручение ${registry.ownerGenitive} по инициативе`}
+      </strong>
+      {acceptsDirectly ? (
+        <p className="collegium-note">
+          {`Заседание и протокол не потребуются: после создания поручения инициатива сразу перейдёт в статус «${labels.statuses.in_progress}». Отменить это решение нельзя.`}
+        </p>
+      ) : null}
       <p className="collegium-note">
         {protocol === undefined
           ? `Поручение будет создано в реестре «${registry.title}».`
@@ -1421,7 +1482,9 @@ function AssignmentFromInitiativeForm({
       <div className="collegium-form-actions">
         <button className="secondary-button" disabled={isSaving} type="button" onClick={onCancel}>Отмена</button>
         <button className="primary-button" disabled={isSaving} type="submit">
-          {isSaving ? <LoadingIndicator label="Создаём…" variant="button" /> : "Создать поручение"}
+          {isSaving
+            ? <LoadingIndicator label="Создаём…" variant="button" />
+            : acceptsDirectly ? "Принять и создать поручение" : "Создать поручение"}
         </button>
       </div>
     </form>

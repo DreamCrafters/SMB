@@ -66,6 +66,20 @@ export function readDirectorRecord(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+/**
+ * Задача 154: явное решение председателя принять инициативу без заседания —
+ * ожидаемая ревизия её карточки. Передаётся рядом с новым поручением по инициативе.
+ */
+export function readDirectorInitiativeAcceptance(value: unknown): { revision: number } | undefined {
+  if (value === undefined) return undefined;
+  const row = readDirectorRecord(value);
+  const revision = row.revision;
+  if (Object.keys(row).some(key => key !== "revision") || typeof revision !== "number" || !Number.isInteger(revision) || revision < 1) {
+    throw new DirectorAssignmentError("Передайте ревизию карточки инициативы.");
+  }
+  return { revision };
+}
+
 export function readDirectorText(value: unknown, required = false, max = 300): string {
   if (typeof value !== "string" || value.trim().length > max || (required && !value.trim())) throw new DirectorAssignmentError("Проверьте заполнение полей.");
   return value.trim();

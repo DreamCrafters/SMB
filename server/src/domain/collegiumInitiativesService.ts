@@ -41,11 +41,13 @@ import {
   type InitiativeContourId,
 } from "../contracts/collegiumInitiatives.js";
 import {
+  canAcceptCollegiumInitiativeDirectly,
   isResultReporter,
   listAvailableCollegiumActions,
   listCollegiumAdmissionGaps,
   listCollegiumResultGaps,
   planCollegiumAction,
+  planCollegiumDirectAcceptance,
   readCollegiumActionRequest,
   readCollegiumResultInput,
   readCollegiumSummaryStatus,
@@ -493,6 +495,18 @@ export function createCollegiumInitiativesService({
     }
   }
 
+  /** Ошибки модуля в формате реестра поручений: его маршрут вернёт тот же статус. */
+  async function withRegistryErrors<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      return await operation();
+    } catch (error) {
+      if (error instanceof CollegiumInitiativeError) {
+        throw new DirectorAssignmentError(error.message, error.status);
+      }
+      throw error;
+    }
+  }
+
   function requireView(profile: ServerUserProfile) {
     const permissions = collegiumInitiativePermissions(contourId, profile);
     if (!permissions.canView) {
@@ -626,8 +640,11 @@ export function createCollegiumInitiativesService({
 
   async function assertIndependentAccount(initiative: CollegiumInitiative, accountId: string) {
     const revisions = await repository.listRevisions(initiative.id);
+    // Решение председателя без заседания (задача 154) заменяет допуск как точку отсчёта.
     const admittedAt = Math.min(
-      ...revisions.filter((revision) => revision.event?.action === "admit").map((revision) => revision.revision),
+      ...revisions
+        .filter((revision) => revision.event?.action === "admit" || revision.event?.action === "direct_acceptance")
+        .map((revision) => revision.revision),
     );
     const cards = [
       initiative.card,
@@ -731,6 +748,9 @@ export function createCollegiumInitiativesService({
         global.canView &&
         hasProfileCapability(profile, assignmentRegistry.manageCapability) &&
         (initiative.status !== "approved_pilot" || passport.gaps.length === 0),
+      // Право председателя — по вкладке, не по временной роли; поручение создаёт реестр контура.
+      canAcceptDirectly: canAcceptCollegiumInitiativeDirectly(initiative, global) &&
+        hasProfileCapability(profile, assignmentRegistry.manageCapability),
       canRecordResult: canRecordResult(initiative, profile, permissions),
       economics: passport.economics,
       passportReasons: passport.reasons,
@@ -1767,15 +1787,30 @@ export function createCollegiumInitiativesService({
     },
 
     /**
-     * Порт для реестра «Поручения Коллегии»: проверка и переход в реализацию.
+     * Порт для реестра поручений контура: проверка и переход в реализацию.
      * Ошибки отдаются в формате реестра, чтобы его маршрут вернул тот же статус.
+     *
+     * `acceptance` (задача 154) — явное решение председателя принять идею без
+     * заседания: ожидаемая ревизия карточки, которую он видел. Без него
+     * поручение по инициативе до решения органа не создаётся.
      */
     assignmentLinks: {
-      async lockForAssignment(profile: ServerUserProfile, initiativeId: string) {
-        try {
+      lockForAssignment(
+        profile: ServerUserProfile,
+        initiativeId: string,
+        acceptance?: { revision: number },
+      ) {
+        return withRegistryErrors(async () => {
           // Поручение из инициативы создаёт аккаунт с вкладкой, а не держатель временной роли.
-          requireView(profile);
+          const permissions = requireView(profile);
           const { initiative } = await requireInitiative(profile, initiativeId, true);
+          if (acceptance !== undefined) {
+            if (initiative.revision !== acceptance.revision) {
+              throw new CollegiumInitiativeError("Инициатива уже изменена. Обновите карточку.", 409);
+            }
+            planCollegiumDirectAcceptance(initiative, permissions);
+            return;
+          }
           if (!assignableStatuses.includes(initiative.status)) {
             throw new CollegiumInitiativeError(
               "Поручения создаются по инициативам, одобренным к пилоту или внедрению.",
@@ -1790,21 +1825,52 @@ export function createCollegiumInitiativesService({
               throw error;
             }
           }
-        } catch (error) {
-          if (error instanceof CollegiumInitiativeError) {
-            throw new DirectorAssignmentError(error.message, error.status);
-          }
-          throw error;
-        }
+        });
       },
       async recordAssignmentCreated(
         profile: ServerUserProfile,
         initiativeId: string,
         assignment: { id: string; number: string },
+        acceptance?: { revision: number },
       ) {
-        const initiative = await repository.read(initiativeId, true);
-        if (initiative === undefined) throw new CollegiumInitiativeError("Инициатива не найдена.", 404);
-        if (initiative.status === "in_progress") return;
+        const stored = await repository.read(initiativeId, true);
+        if (stored === undefined) throw new CollegiumInitiativeError("Инициатива не найдена.", 404);
+        if (stored.status === "in_progress") return;
+        const at = now();
+        let initiative = stored;
+        if (acceptance !== undefined) {
+          // Строка заблокирована в `lockForAssignment` этой же транзакции; право и статус перепроверяются.
+          const acceptedStatus = await withRegistryErrors(async () =>
+            planCollegiumDirectAcceptance(stored, requireView(profile)));
+          initiative = await recordCollegiumInitiativeEvent({
+            repository,
+            profile,
+            initiative: stored,
+            toStatus: acceptedStatus,
+            workflow: {
+              ...stored.workflow,
+              directAcceptance: {
+                acceptedByDisplayName: profile.displayName,
+                acceptedOn: today(),
+                assignmentNumber: assignment.number,
+              },
+            },
+            action: "direct_acceptance",
+            reason: labels.agendaEvents.direct_acceptance,
+            comment: "",
+            at,
+          });
+          await recordAudit(
+            profile,
+            initiativeAction("transition"),
+            initiative,
+            `${labels.agendaEvents.direct_acceptance}: инициатива ${initiative.number}`,
+            [
+              { label: "Было", value: labels.statuses[stored.status] },
+              { label: "Стало", value: labels.statuses[acceptedStatus] },
+            ],
+          );
+        }
         const updated = await recordCollegiumInitiativeEvent({
           repository,
           profile,
@@ -1814,7 +1880,7 @@ export function createCollegiumInitiativesService({
           action: "assignment_created",
           reason: `Создано поручение ${assignment.number}`,
           comment: "",
-          at: now(),
+          at,
         });
         await recordAudit(
           profile,

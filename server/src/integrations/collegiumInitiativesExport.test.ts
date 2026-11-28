@@ -50,6 +50,17 @@ test("registry XLSX keeps amounts numeric and shows decisions and overdue", () =
   assert.equal(value("Решение Коллегии")?.text, "Провести пилот, протокол № КЗ-2026-01 от 12.10.2026");
   assert.equal(value("Просрочка поручений")?.text, "да");
   assert.equal(value("Плановый результат")?.text, "01.02.2027");
+
+  // Задача 154: a decision of the chair without a meeting has no protocol to show.
+  const accepted = {
+    ...initiative,
+    workflow: { directAcceptance: { acceptedByDisplayName: "Председатель", acceptedOn: "2026-11-28", assignmentNumber: "К-7" } },
+  } as CollegiumInitiative;
+  const [acceptedSheet] = readXlsxWorkbook(buildCollegiumRegistryXlsx("collegium", [accepted], name, new Set()));
+  assert.equal(
+    acceptedSheet.rows[1][header.indexOf("Решение Коллегии")]?.text,
+    "Принята председателем без заседания, 28.11.2026",
+  );
 });
 
 test("registry and protocol PDFs render", async () => {

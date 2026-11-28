@@ -221,6 +221,52 @@ const actionRules: Record<CollegiumInitiativeAction, ActionRule> = {
   },
 };
 
+/**
+ * Задача 154: председатель может принять идею сам, без заседания и протокола,
+ * пока её не рассматривали на заседании. Черновик автор ещё не отправил; с
+ * повестки инициатива уходит только через заседание; приостановленную сначала
+ * возобновляют. Решение по протоколу — в том числе о доработке или проработке —
+ * председатель один не пересматривает: такая идея возвращается на заседание.
+ */
+const directAcceptanceStatuses: readonly CollegiumInitiativeStatus[] = [
+  "preliminary_review",
+  "rework",
+  "ready",
+];
+
+function isOpenForDirectAcceptance(initiative: CollegiumInitiative) {
+  return directAcceptanceStatuses.includes(initiative.status) &&
+    initiative.workflow.lastDecision === undefined;
+}
+
+export function canAcceptCollegiumInitiativeDirectly(
+  initiative: CollegiumInitiative,
+  permissions: CollegiumInitiativePermissions,
+) {
+  return permissions.canApprove && isOpenForDirectAcceptance(initiative);
+}
+
+/**
+ * Статус после решения председателя без заседания или ошибка. Действием
+ * маршрута это не вызывается: решение оформляется только первым поручением
+ * (порт `assignmentLinks`), которое тут же переводит инициативу «В реализации».
+ */
+export function planCollegiumDirectAcceptance(
+  initiative: CollegiumInitiative,
+  permissions: CollegiumInitiativePermissions,
+): CollegiumInitiativeStatus {
+  if (!isOpenForDirectAcceptance(initiative)) {
+    throw new CollegiumInitiativeError(
+      "Без заседания принимается инициатива, которую ещё не рассматривали на заседании и которая не стоит в повестке.",
+      409,
+    );
+  }
+  if (!permissions.canApprove) {
+    throw new CollegiumInitiativeError("Принять инициативу без заседания может только председатель.", 403);
+  }
+  return "approved_implementation";
+}
+
 /** Владелец и исполнитель отчитываются о результате инициативы. */
 export function isResultReporter(initiative: CollegiumInitiative, userId: string) {
   const accountId = collegiumAccountId(userId);

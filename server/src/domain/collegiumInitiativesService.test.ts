@@ -740,3 +740,68 @@ test("after admission roles are replaced, not cleared, and checkers stay indepen
     /действующую учётную запись/u,
   );
 });
+
+test("the chair with the sending right of the registry accepts an idea without a meeting (задача 154)", async () => {
+  const { service, revisions } = createHarness();
+  const author = profile("author", "participant");
+  const secretary = profile("secretary", "secretary");
+  // The assignment is created by the contour's registry, so its sending right is required too.
+  const sender = (base: ServerUserProfile): ServerUserProfile => ({
+    ...base,
+    activeAccess: {
+      ...base.activeAccess,
+      capabilities: [...base.activeAccess.capabilities, "business.manage_collegium_assignments"],
+    },
+  });
+  const chair = sender(profile("chair", "chair"));
+  const draft = await service.create(author, { card: card({ ownerId: "account:owner" }) });
+
+  // The author has not submitted the draft yet.
+  assert.equal((await service.read(chair, draft.id)).canAcceptDirectly, false);
+  await assert.rejects(
+    service.assignmentLinks.lockForAssignment(chair, draft.id, { revision: 1 }),
+    (error: Error & { status?: number }) => error.status === 409,
+  );
+  await service.act(author, draft.id, { action: "submit_for_review", revision: 1 });
+
+  // The admission filter prepares a meeting; the chair's own decision does not wait for it.
+  const offered = await service.read(chair, draft.id);
+  assert.ok(offered.missingAdmissionFields.length > 0);
+  assert.equal(offered.canAcceptDirectly, true);
+  assert.equal(offered.canCreateAssignments, false);
+  assert.equal((await service.read(profile("chair", "chair"), draft.id)).canAcceptDirectly, false);
+  assert.equal((await service.read(sender(secretary), draft.id)).canAcceptDirectly, false);
+
+  await service.assignmentLinks.lockForAssignment(chair, draft.id, { revision: 2 });
+  await service.assignmentLinks.recordAssignmentCreated(chair, draft.id, { id: "a-1", number: "К-7" }, { revision: 2 });
+  const accepted = await service.read(chair, draft.id);
+  assert.equal(accepted.initiative.status, "in_progress");
+  assert.equal(accepted.initiative.revision, 4);
+  assert.equal(accepted.summaryStatus, "in_implementation");
+  assert.equal(accepted.canAcceptDirectly, false);
+  assert.equal(accepted.canCreateAssignments, true);
+  assert.deepEqual(revisions.slice(-2).map(({ revision }) => revision.event?.action), ["direct_acceptance", "assignment_created"]);
+
+  // The decision is the starting point of independence, like an admission: whoever
+  // owned the result after it never checks its effect, even once replaced.
+  const replaced = await service.assignRoles(secretary, draft.id, {
+    revision: 4, ownerId: "account:other", reason: "Смена владельца",
+  });
+  assert.equal(replaced.card.ownerId, "account:other");
+  await assert.rejects(
+    service.assignRoles(secretary, draft.id, {
+      revision: replaced.revision, effectControllerId: "account:owner", financialId: "account:chair", reason: "x",
+    }),
+    /не подтверждает собственный эффект/u,
+  );
+  const controlled = await service.assignRoles(secretary, draft.id, {
+    revision: replaced.revision, effectControllerId: "account:secretary", financialId: "account:chair", reason: "Контроль эффекта",
+  });
+  assert.equal(controlled.card.effectControllerId, "account:secretary");
+
+  const [notification] = await service.assignmentCreatedNotifications(chair, draft.id, "К-7");
+  assert.equal(notification?.subject, `${draft.number}: принята в работу без заседания`);
+  assert.equal(notification?.lines[1], "Инициатива принята председателем без заседания, создано поручение Коллегии К-7.");
+  const [later] = await service.assignmentCreatedNotifications(chair, draft.id, "К-8");
+  assert.equal(later?.lines[1], "По инициативе создано поручение Коллегии К-8.");
+});

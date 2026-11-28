@@ -95,3 +95,27 @@ test("the report reads each initiative as of the quarter end and counts the quar
   // Overdue at the quarter end: open, or completed only after it; critical first.
   assert.deepEqual(report.overdueAssignments.map(({ number, critical }) => [number, critical]), [["К-1", true], ["К-3", false]]);
 });
+
+test("an idea the chair accepted without a meeting counts as approved in its quarter (задача 154)", () => {
+  const accepted = { id: "a", number: "ИУ-2026-0001", status: "in_progress", card: card("Идея"), workflow: {} } as unknown as CollegiumInitiative;
+  const revisions = new Map<string, CollegiumInitiativeRevision[]>([["a", [
+    revision(1, "2026-11-20T09:00:00.000Z", "preliminary_review"),
+    // Both revisions are written in one transaction.
+    revision(2, "2026-11-28T09:00:00.000Z", "approved_implementation", {
+      event: { action: "direct_acceptance", fromStatus: "preliminary_review", toStatus: "approved_implementation" },
+    }),
+    revision(3, "2026-11-28T09:00:00.000Z", "in_progress", {
+      event: { action: "assignment_created", fromStatus: "approved_implementation", toStatus: "in_progress" },
+    }),
+  ]]]);
+  const report = buildCollegiumBoardReport({
+    period: readCollegiumQuarter("2026-Q4", "2027-02-01"),
+    today: "2027-02-01",
+    initiatives: [accepted],
+    revisions,
+    assignments: [],
+    settings: unsetCollegiumSettings,
+    reference: { direction: [], effect_type: [], risk_level: [], site: [], kpi: [] },
+  });
+  assert.deepEqual([report.total, report.approved], [1, 1]);
+});

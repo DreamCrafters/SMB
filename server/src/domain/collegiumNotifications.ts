@@ -197,9 +197,19 @@ export function buildAssignmentCreatedNotification(
   assignmentNumber: string,
   actorUserId: string,
 ): CollegiumNotification {
+  const assignment = `поручение ${readInitiativeAssignmentRegistry(contourId).ownerGenitive} ${assignmentNumber}`;
+  // Задача 154: этим поручением председатель принял идею без заседания.
+  const acceptedDirectly = initiative.workflow.directAcceptance?.assignmentNumber === assignmentNumber;
   return {
-    subject: `${initiative.number}: создано поручение ${assignmentNumber}`,
-    lines: [head(initiative), `По инициативе создано поручение ${readInitiativeAssignmentRegistry(contourId).ownerGenitive} ${assignmentNumber}.`],
+    subject: acceptedDirectly
+      ? `${initiative.number}: принята в работу без заседания`
+      : `${initiative.number}: создано поручение ${assignmentNumber}`,
+    lines: [
+      head(initiative),
+      acceptedDirectly
+        ? `Инициатива принята председателем без заседания, создано ${assignment}.`
+        : `По инициативе создано ${assignment}.`,
+    ],
     userIds: userIds(initiative.card.initiatorId, initiative.card.ownerId, initiative.card.executorId),
     actorUserId,
     roleHolderUserIds: roleHolderUserIds(initiative),

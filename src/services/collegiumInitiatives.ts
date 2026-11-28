@@ -362,12 +362,24 @@ export function createInitiativesApi(contourId: InitiativeContourId) {
       return result.initiative;
     },
 
-    /** Поручение создаётся в реестре контура; сервер связывает его с инициативой. */
-    async createAssignmentFromInitiative(assignment: DirectorAssignmentInput, comment: string) {
+    /**
+     * Поручение создаётся в реестре контура; сервер связывает его с инициативой.
+     * `acceptedRevision` — решение председателя принять идею без заседания
+     * (задача 154): ревизия карточки, которую он видел.
+     */
+    async createAssignmentFromInitiative(
+      assignment: DirectorAssignmentInput,
+      comment: string,
+      acceptedRevision?: number,
+    ) {
       const result = await request<{ assignment: DirectorAssignment }>(
         readInitiativeAssignmentRegistry(contourId).apiPath,
         "POST",
-        { assignment, comment },
+        {
+          assignment,
+          comment,
+          ...(acceptedRevision === undefined ? {} : { initiativeAcceptance: { revision: acceptedRevision } }),
+        },
       );
       return result.assignment;
     },

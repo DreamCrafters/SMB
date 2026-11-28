@@ -816,3 +816,151 @@ test("an assignment of the director registry starts an initiative of the manager
     (error: Error & { status?: number }) => error.status === 403 && /Инициативы Управленцев недоступны/u.test(error.message),
   );
 });
+
+test("the chair takes an idea into work without a meeting by its first assignment, in both contours (задача 154)", async () => {
+  for (const [contourId, registryId] of [["managers", "director"], ["collegium", "collegium"]] as const) {
+    const initiatives = initiativesOf(contourId, "preliminary_review");
+    const stored = () => initiatives.memory.initiatives.get("initiative-1")!;
+    const registry = fixture(registryId, initiatives.service.assignmentLinks);
+    const tab = contourId === "managers" ? "business.manager_initiatives" : "business.collegium_initiatives";
+    const sender = (userId: string, level: "secretary" | "chair") => {
+      const profile = registry.profile(userId, true);
+      profile.activeAccess.navigationItems.push(tab);
+      profile.activeAccess.capabilities.push(...resolveInitiativeCapabilities(contourId, level));
+      return profile;
+    };
+    const chair = sender("chair", "chair");
+    const secretary = sender("secretary", "secretary");
+    const assignment = { ...registry.input, sourceInitiativeId: "initiative-1" };
+    const refused = (status: number, message: RegExp) =>
+      (error: Error & { status?: number }) => error.status === status && message.test(error.message);
+
+    // Without the explicit decision an idea that has no decision yet gets no assignment, even from the chair.
+    await assert.rejects(registry.service.save(chair, { assignment, comment: "x" }), refused(409, /одобренным/u));
+    // The chair decides on the card he has seen; only the chair decides.
+    await assert.rejects(
+      registry.service.save(chair, { assignment, comment: "x", initiativeAcceptance: { revision: 2 } }),
+      refused(409, /уже изменена/u),
+    );
+    await assert.rejects(
+      registry.service.save(secretary, { assignment, comment: "x", initiativeAcceptance: { revision: 1 } }),
+      refused(403, /только председатель/u),
+    );
+    // The chair of the other contour has no say here, with or without the decision marker.
+    const stranger = registry.profile("stranger", true);
+    const otherContour = contourId === "managers" ? "collegium" : "managers";
+    stranger.activeAccess.navigationItems.push(otherContour === "managers" ? "business.manager_initiatives" : "business.collegium_initiatives");
+    stranger.activeAccess.capabilities.push(...resolveInitiativeCapabilities(otherContour, "chair"));
+    await assert.rejects(
+      registry.service.save(stranger, { assignment, comment: "x", initiativeAcceptance: { revision: 1 } }),
+      refused(403, /недоступны/u),
+    );
+    // A temporary role of the initiative gives a participant's rights in it, never the chair's decision.
+    stored().card.ownerId = "account:holder";
+    await assert.rejects(
+      registry.service.save(registry.profile("holder", true), { assignment, comment: "x", initiativeAcceptance: { revision: 1 } }),
+      refused(403, /недоступны/u),
+    );
+    stored().card.ownerId = "";
+    // Once a meeting has decided on the idea, even to send it back, it returns to a meeting.
+    stored().workflow.lastDecision = { meetingId: "m", meetingNumber: "1", meetingDate: "2026-09-03", protocolNumber: "1", itemOrder: 1, decision: "return_for_rework" };
+    await assert.rejects(
+      registry.service.save(chair, { assignment, comment: "x", initiativeAcceptance: { revision: 1 } }),
+      refused(409, /ещё не рассматривали на заседании/u),
+    );
+    delete stored().workflow.lastDecision;
+    assert.equal(stored().status, "preliminary_review");
+    assert.equal(stored().revision, 1);
+    assert.deepEqual(initiatives.audit, []);
+
+    const created = await registry.service.save(chair, { assignment, comment: "Принято", initiativeAcceptance: { revision: 1 } });
+    assert.equal(created.sourceInitiativeId, "initiative-1");
+    assert.equal(stored().status, "in_progress");
+    assert.equal(stored().revision, 3);
+    assert.deepEqual(stored().workflow.directAcceptance, {
+      acceptedByDisplayName: "chair", acceptedOn: "2026-09-14", assignmentNumber: created.number,
+    });
+    // The history keeps both steps: the decision, then the start of the work.
+    assert.deepEqual(
+      initiatives.memory.revisions.map(({ revision }) => [revision.event, revision.reason]),
+      [
+        [{ action: "direct_acceptance", fromStatus: "preliminary_review", toStatus: "approved_implementation" }, "Принята председателем без заседания"],
+        [{ action: "assignment_created", fromStatus: "approved_implementation", toStatus: "in_progress" }, `Создано поручение ${created.number}`],
+      ],
+    );
+    const transition = contourId === "managers" ? "manager_initiative.transition:manager_initiative" : "collegium_initiative.transition:collegium_initiative";
+    assert.deepEqual(initiatives.audit, [transition, transition]);
+
+    // Further assignments are ordinary; the decision cannot be taken twice, neither by
+    // repeating the same request nor with the new revision.
+    await registry.service.save(secretary, { assignment, comment: "Ещё одно" });
+    assert.equal(stored().revision, 3);
+    await assert.rejects(
+      registry.service.save(chair, { assignment, comment: "Принято", initiativeAcceptance: { revision: 1 } }),
+      refused(409, /уже изменена/u),
+    );
+    await assert.rejects(
+      registry.service.save(chair, { assignment, comment: "x", initiativeAcceptance: { revision: 3 } }),
+      refused(409, /ещё не рассматривали на заседании/u),
+    );
+    assert.equal(stored().revision, 3);
+  }
+});
+
+test("a decision without a meeting is taken only before the body decides and outside the agenda (задача 154)", async () => {
+  // «Требуется дополнительная проработка» is itself a decision of a meeting.
+  for (const status of ["draft", "on_agenda", "in_discussion", "needs_elaboration", "suspended", "board_referral", "approved_pilot", "rejected", "closed"] as const) {
+    const initiatives = initiativesOf("managers", status);
+    const registry = fixture("director", initiatives.service.assignmentLinks);
+    const chair = registry.profile("chair", true);
+    chair.activeAccess.navigationItems.push("business.manager_initiatives");
+    chair.activeAccess.capabilities.push(...resolveInitiativeCapabilities("managers", "chair"));
+    await assert.rejects(
+      registry.service.save(chair, { assignment: { ...registry.input, sourceInitiativeId: "initiative-1" }, comment: "x", initiativeAcceptance: { revision: 1 } }),
+      (error: Error & { status?: number }) => error.status === 409 && /ещё не рассматривали на заседании/u.test(error.message),
+      status,
+    );
+    assert.equal(initiatives.memory.initiatives.get("initiative-1")?.status, status);
+  }
+  for (const status of ["rework", "ready"] as const) {
+    const initiatives = initiativesOf("managers", status);
+    const registry = fixture("director", initiatives.service.assignmentLinks);
+    const chair = registry.profile("chair", true);
+    chair.activeAccess.navigationItems.push("business.manager_initiatives");
+    chair.activeAccess.capabilities.push(...resolveInitiativeCapabilities("managers", "chair"));
+    await registry.service.save(chair, { assignment: { ...registry.input, sourceInitiativeId: "initiative-1" }, comment: "Принято", initiativeAcceptance: { revision: 1 } });
+    assert.equal(initiatives.memory.initiatives.get("initiative-1")?.status, "in_progress", status);
+  }
+});
+
+test("the decision marker travels to both port calls and is refused outside a new linked assignment (задача 154)", async () => {
+  const events: string[] = [];
+  const links: AssignmentInitiativeLinks = {
+    async lockForAssignment(_profile, initiativeId, acceptance) { events.push(`lock:${initiativeId}:${acceptance?.revision}`); },
+    async recordAssignmentCreated(_profile, initiativeId, _assignment, acceptance) { events.push(`created:${initiativeId}:${acceptance?.revision}`); },
+  };
+  const { service, profile, input } = fixture("director", links, events);
+  const manager = profile("director", true);
+  const linked = await service.save(manager, { assignment: { ...input, sourceInitiativeId: "initiative-1" }, comment: "Принято", initiativeAcceptance: { revision: 4 } });
+  assert.deepEqual(events, ["lock:initiative-1:4", "lock-employee", "create", "created:initiative-1:4"]);
+
+  events.length = 0;
+  const badRequest = (message: RegExp) => (error: Error & { status?: number }) => error.status === 400 && message.test(error.message);
+  for (const initiativeAcceptance of [{ revision: 0 }, { revision: 1.5 }, { revision: "1" }, { revision: 1, extra: true }, 1, null, []]) {
+    await assert.rejects(
+      service.save(manager, { assignment: { ...input, sourceInitiativeId: "initiative-1" }, comment: "x", initiativeAcceptance }),
+      badRequest(/ревизию карточки|поля формы/u),
+      JSON.stringify(initiativeAcceptance),
+    );
+  }
+  // Not for an assignment without an initiative and not for an edit.
+  await assert.rejects(
+    service.save(manager, { assignment: input, comment: "x", initiativeAcceptance: { revision: 1 } }),
+    badRequest(/только новым поручением/u),
+  );
+  await assert.rejects(
+    service.save(manager, { assignment: { ...input, sourceInitiativeId: "initiative-1" }, comment: "x", revision: linked.revision, initiativeAcceptance: { revision: 1 } }, linked.id),
+    badRequest(/только новым поручением/u),
+  );
+  assert.deepEqual(events, []);
+});

@@ -5,7 +5,7 @@ import type { BoardAssignmentsRepository } from "../repositories/boardAssignment
 import type { AuditRepository } from "../repositories/auditRepository.js";
 import type { DatabaseTransactionRunner } from "../db/transactionContext.js";
 import { hasProfileCapability, type ServerUserProfile } from "./auth.js";
-import { canViewDirectorAssignment, canExecuteDirectorAssignment, directorWorkdays, DirectorAssignmentError, readDirectorAssignmentClosing, readDirectorAssignmentInput, readDirectorRecord, readDirectorText } from "./directorAssignment.js";
+import { canViewDirectorAssignment, canExecuteDirectorAssignment, directorWorkdays, DirectorAssignmentError, readDirectorAssignmentClosing, readDirectorAssignmentInput, readDirectorInitiativeAcceptance, readDirectorRecord, readDirectorText } from "./directorAssignment.js";
 import { buildAssignmentOverviewSummary } from "./assignmentOverview.js";
 import { getBoardAssignmentOccurrenceOnOrAfter, getBoardAssignmentPermissions, getNextBoardAssignmentOccurrenceDate, isBoardAssignmentActiveOn, isBoardAssignmentAssignedTo, isBoardAssignmentExecutorOnly, validateBoardAssignmentAction } from "./boardAssignment.js";
 
@@ -30,13 +30,21 @@ export const directorAssignmentActions = ["record_progress", "submit_for_review"
  * Задача 135: порт модуля инициатив. `lockForAssignment` проверяет доступ и
  * статус инициативы под блокировкой до блокировки аккаунтов, а
  * `recordAssignmentCreated` в той же транзакции переводит её в реализацию.
+ * `acceptance` (задача 154) — решение председателя принять идею без заседания
+ * с ожидаемой ревизией карточки; оба вызова получают одно и то же значение.
  */
+export type AssignmentInitiativeAcceptance = { revision: number };
 export type AssignmentInitiativeLinks = {
-  lockForAssignment: (profile: ServerUserProfile, initiativeId: string) => Promise<void>;
+  lockForAssignment: (
+    profile: ServerUserProfile,
+    initiativeId: string,
+    acceptance?: AssignmentInitiativeAcceptance,
+  ) => Promise<void>;
   recordAssignmentCreated: (
     profile: ServerUserProfile,
     initiativeId: string,
     assignment: Pick<DirectorAssignment, "id" | "number">,
+    acceptance?: AssignmentInitiativeAcceptance,
   ) => Promise<void>;
 };
 
@@ -208,6 +216,10 @@ export function createDirectorAssignmentsService({ repository, boardAssignments,
       const envelope = readDirectorRecord(value);
       const input = readDirectorAssignmentInput(envelope.assignment, registryId);
       const changeComment = readDirectorText(envelope.comment, true, 4000);
+      const initiativeAcceptance = readDirectorInitiativeAcceptance(envelope.initiativeAcceptance);
+      if (initiativeAcceptance !== undefined && (id !== undefined || (input.sourceInitiativeId ?? null) === null)) {
+        throw new DirectorAssignmentError("Принять инициативу без заседания можно только новым поручением по ней.");
+      }
       return transaction.run(async () => {
         const previous = id ? await requireAssignment(profile, id, true) : undefined;
         if (previous && (previous.status === "completed" || previous.revision !== envelope.revision)) throw new DirectorAssignmentError("Поручение завершено или уже изменено. Обновите список.", 409);
@@ -227,7 +239,7 @@ export function createDirectorAssignmentsService({ repository, boardAssignments,
           if (!registry.canLinkInitiative || initiativeLinks === undefined) {
             throw new DirectorAssignmentError("Связь с инициативой здесь недоступна.", 404);
           }
-          await initiativeLinks.lockForAssignment(profile, sourceInitiativeId);
+          await initiativeLinks.lockForAssignment(profile, sourceInitiativeId, initiativeAcceptance);
         }
         const people = await resolveEmployees(input.responsibleId, input.coExecutorIds, previous?.responsibleId !== input.responsibleId);
         const scheduleUnchanged = previous && previous.recurrence === input.recurrence && previous.activeFrom === input.activeFrom && previous.activeTo === input.activeTo;
@@ -247,7 +259,7 @@ export function createDirectorAssignmentsService({ repository, boardAssignments,
         };
         const saved = previous ? await repository.update(assignment, previous) : await repository.create(assignment);
         if (sourceInitiativeId !== null) {
-          await initiativeLinks!.recordAssignmentCreated(profile, sourceInitiativeId, saved);
+          await initiativeLinks!.recordAssignmentCreated(profile, sourceInitiativeId, saved, initiativeAcceptance);
         }
         await recordAudit(profile, previous ? `Изменено поручение ${registry.ownerGenitive}` : `Создано поручение ${registry.ownerGenitive}`, saved.id);
         return saved;

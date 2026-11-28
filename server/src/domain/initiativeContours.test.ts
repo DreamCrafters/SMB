@@ -150,6 +150,9 @@ test("subtitles name the body of the contour; the collegium texts stay exactly a
   assert.equal(managers.passportFields.draftDecision, "Проект решения Управленцев или Совета директоров");
   assert.equal(managers.agendaEvents.meeting_decision, "Решение Управленцев по протоколу");
   assert.equal(managers.agendaEvents.assignment_created, "Создано поручение генерального директора");
+  // Задача 154: the chair's decision without a meeting names no body, so both contours share it.
+  assert.equal(managers.agendaEvents.direct_acceptance, "Принята председателем без заседания");
+  assert.equal(collegium.agendaEvents.direct_acceptance, managers.agendaEvents.direct_acceptance);
   assert.equal(managers.stages.collegium, "Рассмотрение Управленцами и СД");
   // Everything not naming the body is shared.
   assert.equal(managers.statuses.draft, collegium.statuses.draft);

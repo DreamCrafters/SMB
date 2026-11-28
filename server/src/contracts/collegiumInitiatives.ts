@@ -735,6 +735,11 @@ export type CollegiumInitiativeDetailResponse = {
   summaryStatus: CollegiumSummaryStatus;
   /** Право отправки реестра Коллегии и подходящий статус инициативы. */
   canCreateAssignments: boolean;
+  /**
+   * Задача 154: председатель с правом отправки реестра может принять идею без
+   * заседания — первое поручение сразу переводит её «В реализации».
+   */
+  canAcceptDirectly: boolean;
   canRecordResult: boolean;
   economics: CollegiumEconomics;
   /** Пусто — полный паспорт не требуется. */
@@ -897,6 +902,12 @@ export type CollegiumInitiativeWorkflow = {
   /** Текущий вопрос повестки, пока инициатива `on_agenda`/`in_discussion`. */
   agenda?: { meetingId: string; meetingNumber: string; itemId: string };
   lastDecision?: CollegiumInitiativeLastDecision;
+  /**
+   * Задача 154: идею принял председатель без заседания и протокола, создав
+   * поручение. Возможно, только пока нет `lastDecision`, поэтому вместе они не
+   * встречаются и поручения по такой инициативе на протокол не ссылаются.
+   */
+  directAcceptance?: CollegiumDirectAcceptance;
   rework?: CollegiumReworkRequest & {
     requestedByDisplayName: string;
     requestedAt: string;
@@ -1140,6 +1151,8 @@ export const collegiumAgendaEvents = [
   "meeting_decision",
   "meeting_cancelled",
   "assignment_created",
+  // Не повестка: решение председателя без заседания (задача 154).
+  "direct_acceptance",
 ] as const;
 
 export type CollegiumAgendaEvent = (typeof collegiumAgendaEvents)[number];
@@ -1152,6 +1165,7 @@ export const collegiumAgendaEventLabels: Record<
   add_to_agenda: "Включена в повестку",
   remove_from_agenda: "Снята с повестки",
   start_discussion: "Начато обсуждение",
+  direct_acceptance: "Принята председателем без заседания",
   meeting_cancelled: "Заседание отменено",
 };
 
@@ -1280,6 +1294,14 @@ export type CollegiumMeetingDetailResponse = {
   readyInitiatives: Array<Pick<CollegiumInitiative, "id" | "number" | "revision"> & { title: string }>;
   canManage: boolean;
   canApprove: boolean;
+};
+
+/** Решение председателя без заседания (задача 154); дата — по Москве. */
+export type CollegiumDirectAcceptance = {
+  acceptedByDisplayName: string;
+  acceptedOn: string;
+  /** Поручение, которым идея принята в работу. */
+  assignmentNumber: string;
 };
 
 /** Последнее решение Коллегии в инициативе — для предзаполнения поручений. */

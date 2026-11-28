@@ -1,4 +1,5 @@
 import {
+  collegiumAgendaEventLabels,
   collegiumCostVatLabels,
   collegiumDecisionLabels,
   collegiumEconomicsOverrideFields,
@@ -84,6 +85,11 @@ const decisionTitle = (contourId: InitiativeContourId) =>
   `Решение ${readInitiativeContour(contourId).terms.bodyGenitive}`;
 
 function decision(initiative: CollegiumInitiative) {
+  // Задача 154: решение председателя без заседания протокола не имеет.
+  const direct = initiative.workflow.directAcceptance;
+  if (direct !== undefined) {
+    return `${collegiumAgendaEventLabels.direct_acceptance}, ${date(direct.acceptedOn)}`;
+  }
   const last = initiative.workflow.lastDecision;
   return last === undefined
     ? ""
