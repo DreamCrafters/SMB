@@ -126,6 +126,8 @@ export const auditEventActions = [
   "admin.position_navigation_access_update",
   "admin.navigation_order_update",
   "admin.table_layout_update",
+  "admin.incident_location_create",
+  "admin.incident_location_delete",
   "admin.position_delete",
 ] as const;
 
@@ -167,6 +169,7 @@ export const auditTargetTypes = [
   "board_assignment",
   "navigation_order",
   "table_layout",
+  "incident_location",
 ] as const;
 
 export type AuditTargetType = (typeof auditTargetTypes)[number];

@@ -13,6 +13,8 @@ export type DispatcherReferenceData = {
   refractoryMaxNotificationRecipients: string[];
   refractoryReviewNotificationRecipients: string[];
   refractoryReviewMaxNotificationRecipients: string[];
+  /** The book could not be read: the lists are empty because of the failure, not because the book says so. */
+  isUnavailable?: true;
 };
 
 export type NotificationRecipients = NotificationRecipientGroups;
@@ -200,7 +202,7 @@ export function createGoogleSheetsReferenceDataSource(
         };
       } catch (error) {
         console.warn("reference_data.google_sheets_fetch_failed", error);
-        cachedData = emptyReferenceData;
+        cachedData = { ...emptyReferenceData, isUnavailable: true };
       }
 
       cacheExpiresAt = readStartedAt + config.cacheTtlMs;

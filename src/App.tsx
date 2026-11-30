@@ -324,6 +324,9 @@ const RailwayWagonsWorkspace = lazy(() =>
 const AdminNotificationSettingsWorkspace = lazy(() =>
   import("./NotificationSettings").then((module) => ({ default: module.AdminNotificationSettingsWorkspace })),
 );
+const IncidentLocationsWorkspace = lazy(() =>
+  import("./IncidentLocations").then((module) => ({ default: module.IncidentLocationsWorkspace })),
+);
 const NotificationSettingsWorkspace = lazy(() =>
   import("./NotificationSettings").then((module) => ({ default: module.NotificationSettingsWorkspace })),
 );
@@ -11400,7 +11403,7 @@ type AdminAccountFormState = {
   positions: AccountPosition[];
 };
 
-type AdminAccountsSection = "accounts" | "positions" | "notifications";
+type AdminAccountsSection = "accounts" | "positions" | "notifications" | "references";
 
 type AdminPasswordResetFormState = {
   login: string;
@@ -11901,6 +11904,7 @@ function AdminAccountsWorkspace({
 }) {
   const canManage = canManageUsers(profile);
   const canManageAccess = hasCapability(profile, "platform.manage_access");
+  const canManageIncidentLocations = hasCapability(profile, "platform.manage_incident_locations");
   const [accountsState, setAccountsState] = useState<AdminAccountsLoadState>({
     status: "loading",
     message: "Загружаем учётные записи.",
@@ -12805,7 +12809,7 @@ function AdminAccountsWorkspace({
     <section className="admin-workspace" aria-label="Учётные записи">
       <div className="admin-accounts-list">
         <div
-          className="admin-accounts-tabs"
+          className={`admin-accounts-tabs${canManageIncidentLocations ? " admin-accounts-tabs-four" : ""}`}
           role="tablist"
           aria-label="Разделы учётных записей"
         >
@@ -12813,6 +12817,7 @@ function AdminAccountsWorkspace({
             ["accounts", "Учётные записи"],
             ["positions", "Должности"],
             ["notifications", "Уведомления"],
+            ...(canManageIncidentLocations ? [["references", "Справочники"]] as const : []),
           ] as const).map(([id, label]) => (
             <button
               aria-controls={`admin-accounts-panel-${id}`}
@@ -13304,6 +13309,17 @@ function AdminAccountsWorkspace({
             <AdminNotificationSettingsWorkspace
               onShowToast={onShowToast}
             />
+          </div>
+        ) : null}
+
+        {activeSection === "references" && canManageIncidentLocations ? (
+          <div
+            aria-labelledby="admin-accounts-tab-references"
+            className="admin-accounts-panel"
+            id="admin-accounts-panel-references"
+            role="tabpanel"
+          >
+            <IncidentLocationsWorkspace onShowToast={onShowToast} />
           </div>
         ) : null}
       </div>

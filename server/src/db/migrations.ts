@@ -5287,6 +5287,42 @@ const migrations: Migration[] = [
         values (1, 1, '{}', '', utc_timestamp(3));`,
     ],
   },
+  {
+    /**
+     * Места инцидента, добавленные на сайте к колонке Google-таблицы. Право
+     * пополнять список следует за разделом «Учётные записи», как и настройка
+     * колонок таблиц; должности с этим разделом получают его сразу. Самих мест
+     * миграция не вносит: список у каждой организации свой.
+     */
+    id: "107_dispatcher_incident_locations",
+    statements: [
+      `create table if not exists dispatcher_incident_locations (
+        id char(36) not null primary key,
+        name varchar(120) not null,
+        name_key varchar(120) not null,
+        created_by_user_id varchar(120) not null,
+        created_by_display_name varchar(255) not null,
+        created_at timestamp(3) not null default current_timestamp(3),
+        unique key uniq_dispatcher_incident_location_name (name_key)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      addPositionJsonValue(
+        "capabilities",
+        "platform.manage_incident_locations",
+        "json_contains(navigation_items, json_quote('admin.accounts'))",
+      ),
+      `update account_accesses accesses
+        set capabilities = json_array_append(capabilities, '$', 'platform.manage_incident_locations')
+        where not json_contains(accesses.capabilities, json_quote('platform.manage_incident_locations'))
+          and exists (
+            select 1 from account_positions positions
+            where json_contains(
+                coalesce(accesses.position_codes, json_array(accesses.position_code)),
+                json_quote(positions.id)
+              )
+              and json_contains(positions.capabilities, json_quote('platform.manage_incident_locations'))
+          );`,
+    ],
+  },
 ];
 
 function removePositionJsonValue(

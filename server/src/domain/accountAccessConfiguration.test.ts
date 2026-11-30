@@ -255,6 +255,7 @@ test("position admin sections grant exactly the sections chosen by the root admi
       "platform.manage_users",
       "platform.manage_access",
       "platform.manage_table_layouts",
+      "platform.manage_incident_locations",
       "business.view_overview_visitors",
     ],
   );
@@ -305,6 +306,7 @@ test("system administrator keeps every navigation-derived root capability when r
       "platform.manage_users",
       "platform.manage_access",
       "platform.manage_table_layouts",
+      "platform.manage_incident_locations",
       "platform.manage_navigation_order",
       "platform.manage_analytics_database",
       "platform.view_audit",
@@ -318,6 +320,7 @@ test("navigation selection expands only to its server capabilities", () => {
     "platform.manage_users",
     "platform.manage_access",
     "platform.manage_table_layouts",
+    "platform.manage_incident_locations",
   ]);
   assert.deepEqual(resolveCapabilitiesForNavigation(["admin.user_actions"]), [
     "platform.view_audit",

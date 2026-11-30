@@ -810,6 +810,22 @@ for (const { name, create, csv } of concurrentReferenceCases) {
   });
 }
 
+test("a failed read of the dispatcher book is marked, so the form keeps a free-text place", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  let shouldFail = true;
+  const source = createGoogleSheetsReferenceDataSource(concurrentReferenceConfig, (async () => {
+    if (shouldFail) throw new Error("Reference unavailable");
+    return new Response("Ответственный,Место\nСотрудник,Цех\n", { status: 200 });
+  }) as typeof fetch);
+  const failed = await source.read();
+  assert.equal(failed.isUnavailable, true);
+  assert.deepEqual(failed.incidentLocationOptions, []);
+  shouldFail = false;
+  const read = await source.read();
+  assert.equal(read.isUnavailable, undefined);
+  assert.deepEqual(read.incidentLocationOptions, ["Цех"]);
+});
+
 test("a switched-off reference source never contacts the workbook (задача 147)", async () => {
   const config = { ...concurrentReferenceConfig, enabled: false };
   let requests = 0;
@@ -817,6 +833,8 @@ test("a switched-off reference source never contacts the workbook (задача 
   const dispatcher = await createGoogleSheetsReferenceDataSource(config, fetchImpl).read();
   assert.deepEqual(dispatcher.incidentLocationOptions, []);
   assert.deepEqual(dispatcher.incidentResponsibleOptions, []);
+  // A switched-off book is not a failure: the site's own incident places still form the dropdown.
+  assert.equal(dispatcher.isUnavailable, undefined);
   // Laboratory and banks have no meaningful empty reference: they report the switched-off source.
   await assert.rejects(createGoogleSheetsLaboratoryReferenceDataSource(config, fetchImpl).read(), /GOOGLE_SHEETS_REFERENCE_ENABLED=false/u);
   await assert.rejects(createGoogleSheetsBankVolumeReferenceDataSource(config, fetchImpl).read(), /GOOGLE_SHEETS_REFERENCE_ENABLED=false/u);

@@ -13,6 +13,7 @@ import { createCollegiumSettingsService } from "./domain/collegiumSettingsServic
 import { initiativeContourIds, initiativeContours, readInitiativeContourByAssignmentRegistry } from "./contracts/collegiumInitiatives.js";
 import type { InitiativeModules } from "./http/app.js";
 import { createTableLayoutsRepository } from "./repositories/tableLayoutsRepository.js";
+import { createIncidentLocationsRepository } from "./repositories/incidentLocationsRepository.js";
 import { readServerConfig } from "./config/env.js";
 import { runMigrations } from "./db/migrations.js";
 import {
@@ -205,6 +206,7 @@ const server = createApiServer({
   notificationSettings,
   navigationOrder: createNavigationOrderRepository(pool),
   tableLayouts: createTableLayoutsRepository(pool),
+  incidentLocations: createIncidentLocationsRepository(pool),
   audit: createAuditRepository(pool),
   databaseTransaction: database.transaction,
   productionSnapshot,

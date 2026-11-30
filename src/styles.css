@@ -2703,6 +2703,10 @@ p {
   background: var(--surface-subtle);
 }
 
+.admin-accounts-tabs.admin-accounts-tabs-four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .admin-accounts-tabs button {
   min-height: 42px;
   border: 1px solid transparent;
@@ -4832,6 +4836,74 @@ p {
   margin-bottom: 0;
 }
 
+.incident-locations-workspace {
+  display: grid;
+  gap: var(--density-4);
+  min-width: 0;
+  max-width: 760px;
+}
+
+.incident-locations-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--density-2);
+  align-items: flex-end;
+}
+
+.incident-locations-form > label {
+  flex: 1 1 280px;
+  align-self: auto;
+  min-width: 0;
+}
+
+.incident-locations-form > .primary-button {
+  min-height: 42px;
+}
+
+.incident-locations-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  list-style: none;
+}
+
+.incident-location-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--density-2);
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.incident-location-row:last-child {
+  border-bottom: 0;
+}
+
+.incident-location-text {
+  display: grid;
+  gap: 2px;
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.incident-location-source,
+.incident-location-confirm {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.incident-location-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--density-2);
+  align-items: center;
+}
+
 .notification-admin-layout {
   display: grid;
   grid-template-columns: minmax(360px, 480px) minmax(0, 1fr);
@@ -4954,6 +5026,7 @@ p {
 /* Содержимое раздела уже 900px (с учётом левого меню). */
 @media (max-width: 1130px) {
   .admin-accounts-tabs,
+  .admin-accounts-tabs.admin-accounts-tabs-four,
   .notification-admin-layout,
   .notification-admin-contacts {
     grid-template-columns: 1fr;

@@ -51,6 +51,7 @@ export const accountCapabilities = [
   "platform.manage_access",
   "platform.manage_navigation_order",
   "platform.manage_table_layouts",
+  "platform.manage_incident_locations",
   "platform.manage_analytics_database",
   "platform.manage_integrations",
   "platform.view_audit",

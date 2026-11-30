@@ -1,4 +1,6 @@
 import { TableLayoutConflictError, type TableLayoutsRepository } from "../repositories/tableLayoutsRepository.js";
+import { IncidentLocationAlreadyExistsError, type IncidentLocationsRepository } from "../repositories/incidentLocationsRepository.js";
+import type { SiteIncidentLocation } from "../domain/incidentLocations.js";
 import type { TableLayout } from "../contracts/tableLayouts.js";
 import { once } from "node:events";
 import assert from "node:assert/strict";
@@ -16741,6 +16743,111 @@ test("table layout API uses signed-in admin rights, versions and transactional a
   } finally { server.close(); await once(server, "close"); }
 });
 
+test("incident places: the «Учётные записи» right adds and removes site places with audit, dispatchers get one merged dropdown", async () => {
+  let stored: SiteIncidentLocation[] = [];
+  let inTransaction = false;
+  let auditFails = false;
+  const actions: string[] = [];
+  const incidentLocations: IncidentLocationsRepository = {
+    async list() { return stored; },
+    async create({ name, addedByDisplayName }) {
+      assert.equal(inTransaction, true);
+      if (stored.some((location) => location.name.toLocaleLowerCase("ru-RU") === name.toLocaleLowerCase("ru-RU"))) {
+        throw new IncidentLocationAlreadyExistsError();
+      }
+      const created: SiteIncidentLocation = { source: "site", id: `place-${stored.length + 1}`, name, addedByDisplayName, addedAt: "2026-11-30T08:00:00.000Z" };
+      stored = [...stored, created];
+      return created;
+    },
+    async delete(id) {
+      assert.equal(inTransaction, true);
+      const found = stored.find((location) => location.id === id);
+      stored = stored.filter((location) => location.id !== id);
+      return found;
+    },
+  };
+  let sheetFails = false;
+  const referenceDataSource: DispatcherReferenceDataSource = {
+    async read() {
+      return sheetFails
+        ? { ...(await emptyReferenceDataSource.read()), isUnavailable: true }
+        : { ...(await emptyReferenceDataSource.read()), incidentLocationOptions: ["Цех №1"] };
+    },
+  };
+  const server = createApiServer({
+    config, dispatcherSubmissions, referenceDataSource, productionBrands: passthroughProductionBrands, incidentLocations,
+    audit: {
+      async record(event) {
+        if (!event.action.startsWith("admin.incident_location")) return;
+        assert.equal(inTransaction, true);
+        if (auditFails) throw new Error("audit unavailable");
+        actions.push(`${event.action}:${event.targetId}`);
+      },
+      async listReport() { throw new Error("unused"); },
+    },
+    databaseTransaction: {
+      async run(operation) {
+        const before = stored;
+        inTransaction = true;
+        try { return await operation(); }
+        catch (error) { stored = before; throw error; }
+        finally { inTransaction = false; }
+      },
+    },
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const locationOptions = async () => {
+    const { forms } = await (await fetch(`${baseUrl}/api/dispatcher/forms`)).json() as { forms: Array<{ id: string; fields: Array<{ name: string; type: string; options?: string[] }> }> };
+    const field = forms.find((form) => form.id === "incident")?.fields.find((item) => item.name === "location");
+    return [field?.type, field?.options];
+  };
+  try {
+    const url = `${baseUrl}/api/dispatcher/incident-locations`;
+    assert.equal((await fetch(url)).status, 401);
+    const dispatcher = { "Content-Type": "application/json", "X-SMB-Dev-Session": await createDevSession(baseUrl, "dispatcher") };
+    assert.equal((await fetch(url, { headers: dispatcher })).status, 403);
+    assert.equal((await fetch(url, { method: "POST", headers: dispatcher, body: JSON.stringify({ name: "Склад" }) })).status, 403);
+    const admin = { "Content-Type": "application/json", "X-SMB-Dev-Session": await createDevSession(baseUrl, "admin") };
+    assert.equal((await fetch(url, { method: "PUT", headers: admin })).status, 405);
+    assert.deepEqual(await (await fetch(url, { headers: admin })).json(), { locations: [{ source: "google_sheets", name: "Цех №1" }] });
+
+    const add = (body: unknown) => fetch(url, { method: "POST", headers: admin, body: JSON.stringify(body) });
+    for (const body of [{}, { name: "   " }, { name: 12 }, { name: "ц".repeat(121) }]) {
+      assert.equal((await add(body)).status, 400, JSON.stringify(body));
+    }
+    // The sheet already has the place, whatever its case and spaces.
+    assert.equal((await add({ name: " цех   №1 " })).status, 409);
+    const created = await add({ name: "  Склад   ГСМ " });
+    assert.equal(created.status, 201);
+    const createdList = await created.json() as { locations: Array<{ source: string; name: string }> };
+    assert.deepEqual(createdList.locations.map(({ source, name }) => [source, name]), [["google_sheets", "Цех №1"], ["site", "Склад ГСМ"]]);
+    assert.equal((await add({ name: "склад гсм" })).status, 409);
+    assert.deepEqual(actions, ["admin.incident_location_create:place-1"]);
+    assert.deepEqual(await locationOptions(), ["select", ["Цех №1", "Склад ГСМ"]]);
+    // An unreadable book keeps the free-text place instead of a dropdown of the site's places alone.
+    sheetFails = true;
+    assert.deepEqual(await locationOptions(), ["text", undefined]);
+    const outage = await (await fetch(url, { headers: admin })).json() as { locations: unknown[]; isSheetUnavailable?: boolean };
+    assert.equal(outage.isSheetUnavailable, true);
+    assert.equal(outage.locations.length, 1);
+    sheetFails = false;
+
+    assert.equal((await fetch(`${url}/place-404`, { method: "DELETE", headers: admin })).status, 404);
+    assert.equal((await fetch(`${url}/place-1`, { method: "GET", headers: admin })).status, 405);
+    assert.equal((await fetch(`${url}/place-1`, { method: "DELETE", headers: dispatcher })).status, 403);
+    auditFails = true;
+    assert.equal((await fetch(`${url}/place-1`, { method: "DELETE", headers: admin })).status, 500);
+    assert.equal(stored.length, 1);
+    auditFails = false;
+    const removed = await fetch(`${url}/place-1`, { method: "DELETE", headers: admin });
+    assert.equal(removed.status, 200);
+    assert.deepEqual(await removed.json(), { locations: [{ source: "google_sheets", name: "Цех №1" }] });
+    assert.deepEqual(actions, ["admin.incident_location_create:place-1", "admin.incident_location_delete:place-1"]);
+    assert.deepEqual(await locationOptions(), ["select", ["Цех №1"]]);
+  } finally { server.close(); await once(server, "close"); }
+});
+
 test("director endpoints authenticate and reject personnel access and forged preview from an ordinary account", async () => {
   const profile = buildProductionProfile("worker");
   profile.activeAccess.capabilities = [];
@@ -17517,6 +17624,10 @@ test("another organization's instance has no NMOU sections in profiles, catalogs
     for (const path of ["/api/business/overview", "/api/laboratory/results", "/api/admin/database/imports/dispatcher/preview"]) {
       assert.equal((await fetch(`${baseUrl}${path}`, { headers: admin })).status, 404, path);
     }
+    // Incident places belong to the dispatcher module: no right and no address without it.
+    const adminProfile = await (await fetch(`${baseUrl}/api/access/profile`, { headers: admin })).json() as { profile: ServerUserProfile };
+    assert.equal(adminProfile.profile.activeAccess.capabilities.includes("platform.manage_incident_locations"), false);
+    assert.equal((await fetch(`${baseUrl}/api/dispatcher/incident-locations`, { headers: admin })).status, 404);
     // «БД» keeps no dispatcher records where there are no dispatcher sections.
     assert.deepEqual((await (await fetch(`${baseUrl}/api/admin/database`, { headers: admin })).json() as { tables: unknown[] }).tables, []);
     assert.equal((await fetch(`${baseUrl}/api/admin/database/tables/dispatcher_submissions/rows`, { headers: admin })).status, 404);
@@ -17530,6 +17641,8 @@ test("another organization's instance has no NMOU sections in profiles, catalogs
     const admin = { "X-SMB-Dev-Session": await createDevSession(baseUrl, "admin") };
     assert.equal((await (await fetch(`${baseUrl}/api/navigation-order`, { headers: admin })).json() as { navigationOrder: string[] }).navigationOrder.length, 25);
     assert.equal((await (await fetch(`${baseUrl}/api/admin/database`, { headers: admin })).json() as { tables: unknown[] }).tables.length, 1);
+    const adminProfile = await (await fetch(`${baseUrl}/api/access/profile`, { headers: admin })).json() as { profile: ServerUserProfile };
+    assert.ok(adminProfile.profile.activeAccess.capabilities.includes("platform.manage_incident_locations"));
   }, dispatcherSubmissions, emptyReferenceDataSource, undefined, undefined, adminDatabase, config, undefined, repository);
 });
 

@@ -80,6 +80,14 @@ test("rights of absent sections are stripped, shared and platform rights stay", 
   assert.deepEqual(filterInstanceCapabilities(["business.dispatcher"], ["business.view_dispatcher_feed", "business.view_all_statistics"]), ["business.view_dispatcher_feed"]);
 });
 
+test("the incident places right of «Учётные записи» exists only with the dispatcher sections", () => {
+  const admin: AccountCapability[] = ["platform.manage_users", "platform.manage_incident_locations"];
+  assert.deepEqual(filterInstanceCapabilities(foundation, admin), ["platform.manage_users"]);
+  assert.deepEqual(filterInstanceCapabilities(["business.settings", "business.dispatcher_form"], admin), admin);
+  assert.equal(isInstanceApiPath(foundation, "/api/dispatcher/incident-locations"), false);
+  assert.equal(isInstanceApiPath(["business.dispatcher_form"], "/api/dispatcher/incident-locations/x"), true);
+});
+
 test("a session profile passes the instance gate without touching the stored one", () => {
   const profile = { userId: "u", displayName: "u", accountType: "business_owner", receivedAt: "2026-11-12T00:00:00Z", activeAccess: {
     accountId: "a", accountType: "business_owner", position: "board_chair", positionDisplayName: "Председатель", displayName: "u", scope: { kind: "organization" }, issuedAt: "2026-11-12T00:00:00Z",

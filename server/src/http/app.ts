@@ -27,6 +27,16 @@ import { DirectorAssignmentError } from "../domain/directorAssignment.js";
 import { isAdminDatabaseLayoutColumn } from "../repositories/adminDatabaseRepository.js";
 import { tableDefinitions, validateTableLayout } from "../contracts/tableLayouts.js";
 import { TableLayoutConflictError, type TableLayoutsRepository } from "../repositories/tableLayoutsRepository.js";
+import {
+  IncidentLocationAlreadyExistsError,
+  type IncidentLocationsRepository,
+} from "../repositories/incidentLocationsRepository.js";
+import { validateIncidentLocationName } from "../contracts/incidentLocations.js";
+import {
+  hasIncidentLocation,
+  listIncidentLocations,
+  mergeIncidentLocationOptions,
+} from "../domain/incidentLocations.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { ServerConfig } from "../config/env.js";
@@ -487,6 +497,7 @@ type AppDependencies = {
   notificationSettings?: NotificationSettingsRepository;
   navigationOrder?: NavigationOrderRepository;
   tableLayouts?: TableLayoutsRepository;
+  incidentLocations?: IncidentLocationsRepository;
   dispatcherSpreadsheetImport?: DispatcherSpreadsheetImportService;
   productionPlans?: ProductionPlansRepository;
   productionBrands?: ProductionBrandsDataSource;
@@ -649,6 +660,7 @@ export function createApiServer({
   notificationSettings,
   navigationOrder,
   tableLayouts,
+  incidentLocations,
   dispatcherSpreadsheetImport,
   productionPlans,
   productionBrands = unavailableProductionBrandsDataSource,
@@ -1782,6 +1794,24 @@ export function createApiServer({
         return;
       }
 
+      const incidentLocationRoute = readIncidentLocationRoute(url.pathname);
+      if (incidentLocationRoute !== undefined) {
+        await handleIncidentLocationsRequest({
+          req,
+          res,
+          route: incidentLocationRoute,
+          config,
+          devSessions,
+          authService,
+          accounts,
+          incidentLocations,
+          referenceDataSource,
+          audit,
+          databaseTransaction,
+        });
+        return;
+      }
+
       if (url.pathname === "/api/dispatcher/forms") {
         if (req.method !== "GET") {
           sendJson(res, 405, {
@@ -1794,10 +1824,20 @@ export function createApiServer({
         }
 
         const referenceData = await referenceDataSource.read();
+        // An unreadable book keeps the free-text place, as before: a dropdown of the
+        // site's places alone would hide every place of the book from the dispatcher.
+        const siteIncidentLocations = referenceData.isUnavailable === true
+          ? []
+          : await incidentLocations?.list() ?? [];
 
         sendJson(res, 200, {
           forms: getPublicDispatcherForms({
-            incidentLocationOptions: referenceData.incidentLocationOptions,
+            incidentLocationOptions: referenceData.isUnavailable === true
+              ? []
+              : mergeIncidentLocationOptions(
+                  referenceData.incidentLocationOptions,
+                  siteIncidentLocations,
+                ),
             incidentResponsibleOptions:
               referenceData.incidentResponsibleOptions,
           }),
@@ -9319,6 +9359,130 @@ async function runAuditedMutation<T>({
 
     return result;
   });
+}
+
+const incidentLocationsPath = "/api/dispatcher/incident-locations";
+
+type IncidentLocationRoute = { id?: string };
+
+function readIncidentLocationRoute(pathname: string): IncidentLocationRoute | undefined {
+  if (pathname === incidentLocationsPath) return {};
+  const match = /^\/api\/dispatcher\/incident-locations\/([^/]+)$/.exec(pathname);
+  return match === null ? undefined : { id: decodeURIComponent(match[1] ?? "") };
+}
+
+/**
+ * Места инцидента, добавленные на сайте (30.11.2026). Список видит и меняет только
+ * держатель права раздела «Учётные записи»; диспетчеры получают объединённые
+ * варианты через `/api/dispatcher/forms`.
+ */
+async function handleIncidentLocationsRequest({
+  req,
+  res,
+  route,
+  incidentLocations,
+  referenceDataSource,
+  audit,
+  databaseTransaction,
+  ...accessDependencies
+}: AccessDependencies & {
+  req: IncomingMessage;
+  res: ServerResponse;
+  route: IncidentLocationRoute;
+  incidentLocations: IncidentLocationsRepository | undefined;
+  referenceDataSource: DispatcherReferenceDataSource;
+  audit: AuditRepository;
+  databaseTransaction: DatabaseTransactionRunner;
+}) {
+  const access = await requireCapability(req, res, {
+    ...accessDependencies,
+    capability: "platform.manage_incident_locations",
+    message: "Места инцидента пополняет администратор.",
+  });
+  if (access === undefined) return;
+  const allowedMethod = route.id === undefined ? ["GET", "POST"] : ["DELETE"];
+  if (!allowedMethod.includes(req.method ?? "")) {
+    sendJson(res, 405, { error: { code: "access_denied", message: `Используйте ${allowedMethod.join(" или ")}.` } });
+    return;
+  }
+  if (incidentLocations === undefined) {
+    sendJson(res, 503, { error: { code: "server_error", message: "Справочник мест недоступен." } });
+    return;
+  }
+  const readLocations = async () => {
+    const referenceData = await referenceDataSource.read();
+    return {
+      locations: listIncidentLocations(referenceData.incidentLocationOptions, await incidentLocations.list()),
+      ...(referenceData.isUnavailable === true ? { isSheetUnavailable: true as const } : {}),
+    };
+  };
+
+  if (req.method === "GET") {
+    sendJson(res, 200, await readLocations());
+    return;
+  }
+
+  if (req.method === "POST") {
+    const body = await readJsonBody(req);
+    const validation = validateIncidentLocationName(
+      typeof body === "object" && body !== null && "name" in body ? body.name : undefined,
+    );
+    if (!validation.ok) {
+      sendJson(res, 400, { error: { code: "invalid_response", message: validation.message } });
+      return;
+    }
+    if (hasIncidentLocation((await readLocations()).locations, validation.value)) {
+      sendJson(res, 409, { error: { code: "conflict", message: "Такое место уже есть в списке." } });
+      return;
+    }
+    try {
+      await runAuditedMutation({
+        transaction: databaseTransaction,
+        audit,
+        mutate: () => incidentLocations.create({
+          name: validation.value,
+          addedByUserId: access.profile.userId,
+          addedByDisplayName: access.profile.displayName,
+        }),
+        buildEvent: (created) => ({
+          actor: buildAuditActor(access.profile),
+          category: "administration",
+          action: "admin.incident_location_create",
+          summary: `Добавлено место инцидента: ${created.name}`,
+          details: [{ label: "Место", value: created.name }],
+          targetType: "incident_location",
+          targetId: created.id,
+        }),
+      });
+    } catch (error) {
+      if (!(error instanceof IncidentLocationAlreadyExistsError)) throw error;
+      sendJson(res, 409, { error: { code: "conflict", message: error.message } });
+      return;
+    }
+    sendJson(res, 201, await readLocations());
+    return;
+  }
+
+  const id = route.id ?? "";
+  const deleted = await runAuditedMutation({
+    transaction: databaseTransaction,
+    audit,
+    mutate: () => incidentLocations.delete(id),
+    buildEvent: (removed) => removed === undefined ? undefined : ({
+      actor: buildAuditActor(access.profile),
+      category: "administration",
+      action: "admin.incident_location_delete",
+      summary: `Удалено место инцидента: ${removed.name}`,
+      details: [{ label: "Место", value: removed.name }],
+      targetType: "incident_location",
+      targetId: removed.id,
+    }),
+  });
+  if (deleted === undefined) {
+    sendJson(res, 404, { error: { code: "not_found", message: "Место уже удалено." } });
+    return;
+  }
+  sendJson(res, 200, await readLocations());
 }
 
 async function handleProductionBrandsRequest({

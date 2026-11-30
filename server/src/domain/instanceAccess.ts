@@ -76,6 +76,9 @@ function readAbsentCapabilities(instance: readonly AccountNavigationItem[]): Rea
   const present = granted(nonAdminNavigationItems.filter((item) => instance.includes(item)));
   const absent = new Set([...granted(nonAdminNavigationItems.filter((item) => !instance.includes(item)))]
     .filter((capability) => !present.has(capability)));
+  for (const [capability, sections] of adminCapabilityModules) {
+    if (!sections.some((section) => instance.includes(section))) absent.add(capability);
+  }
   absentCapabilitiesByInstance.set(instance, absent);
   return absent;
 }
@@ -128,6 +131,14 @@ const coreApiPrefixes = [
 const dispatcherSections: AccountNavigationItem[] = ["business.dispatcher_form", "business.dispatcher", "business.overview", "business.work"];
 const productionSections: AccountNavigationItem[] = [
   "business.refractory_shop", "business.laboratory_results", "business.laboratory_review", "business.production", "business.production_plan",
+];
+
+/**
+ * Rights an admin section grants for a module's data: without the module they have nothing
+ * to act on, so an instance drops them as it drops the module's own rights.
+ */
+const adminCapabilityModules: ReadonlyArray<readonly [AccountCapability, readonly AccountNavigationItem[]]> = [
+  ["platform.manage_incident_locations", dispatcherSections],
 ];
 
 /** API of each module and the sections it serves; a module is present when one of its sections is. */
