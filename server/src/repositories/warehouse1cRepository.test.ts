@@ -208,7 +208,7 @@ test("upload journal skips a file too large to store but keeps the record", asyn
     rowCount: 104,
   });
 
-  // Blob под лимит приёмника в 20 МБ уронил бы запись о `max_allowed_packet`.
+  // Blob под предел размера файла в 20 МБ уронил бы запись о `max_allowed_packet`.
   assert.equal(queries[0]?.parameters?.[7], null);
   assert.equal(queries[0]?.parameters?.[10], "2026-09-07");
   assert.equal(queries[0]?.parameters?.[11], "43, 10.01");
@@ -222,7 +222,7 @@ test("read-only source writes no upload journal entry", async () => {
     { isReadOnly: true },
   );
 
-  // В чужую базу писать нечего: приёмник в этом режиме и так отвечает 409.
+  // В чужую базу писать нечего: папку отчётов такая среда и так не читает.
   await repository.recordUpload({
     outcome: "rejected",
     statusCode: 409,
@@ -230,6 +230,34 @@ test("read-only source writes no upload journal entry", async () => {
   });
 
   assert.deepEqual(queries, []);
+});
+
+test("upload lookup asks the journal for one file key without reading the blob", async () => {
+  const queries: { sql: string; parameters?: unknown[] }[] = [];
+  const key = {
+    source: "Папка отчётов",
+    fileName: "report_20260908.xlsx",
+    fileSize: 2048,
+    sentAt: "2026-09-08T09:20:00.123Z",
+  };
+  const found = createWarehouse1cRepository(
+    buildPool(queries, () => [[{ present: 1 }], []]),
+  );
+  const missing = createWarehouse1cRepository(
+    buildPool(queries, () => [[], []]),
+  );
+
+  assert.equal(await found.hasUpload(key), true);
+  assert.equal(await missing.hasUpload(key), false);
+  assert.match(queries[0]?.sql ?? "", /from warehouse_1c_uploads/u);
+  assert.match(queries[0]?.sql ?? "", /limit 1/u);
+  assert.doesNotMatch(queries[0]?.sql ?? "", /file_content/u);
+  assert.deepEqual(queries[0]?.parameters, [
+    "Папка отчётов",
+    "report_20260908.xlsx",
+    2048,
+    "2026-09-08T09:20:00.123Z",
+  ]);
 });
 
 function buildPool(

@@ -446,7 +446,25 @@ test("warehouse 1C journal lists upload attempts and downloads the stored file",
               hasFile: true,
               errorMessage: "Не нашли шапку таблицы с колонками.",
             },
+            {
+              id: "upload-4",
+              receivedAt: "2026-09-10T07:35:00.000Z",
+              outcome: "accepted",
+              statusCode: 200,
+              fileName: "report_20260910.xlsx",
+              fileSize: 2048,
+              hasFile: false,
+              source: "Папка отчётов",
+              reportDate: "2026-09-10",
+              accounts: "43",
+              rowCount: 12,
+            },
           ],
+          reportsFolder: {
+            state: "ok",
+            checkedAt: "2026-09-10T07:40:00.000Z",
+            fileCount: 4,
+          },
         });
       }
 
@@ -515,7 +533,11 @@ test("warehouse 1C journal lists upload attempts and downloads the stored file",
 
     const rows = readTableRows(container);
 
-    assert.equal(rows.length, 3);
+    assert.equal(rows.length, 4);
+    assert.match(
+      container.textContent,
+      /Каждый файл, который сайт прочитал из папки отчётов 1С, включая отклонённые\. Файл сохраняется вместе с записью, поэтому выгрузку можно скачать\./u,
+    );
     // Отказ виден с кодом ответа и причиной: без журнала следа не оставалось.
     assert.match(rows[0].join(" "), /Отклонена/u);
     assert.match(rows[0].join(" "), /код 422/u);
@@ -528,6 +550,17 @@ test("warehouse 1C journal lists upload attempts and downloads the stored file",
     // Незнакомая структура принимается, но остатков из неё нет.
     assert.match(rows[2].join(" "), /Принята, не разобрана/u);
     assert.match(rows[2].join(" "), /Не нашли шапку таблицы с колонками\./u);
+    // Код ответа показывается только у старых записей: у файла из папки отчётов
+    // он ничего не значит.
+    assert.match(rows[1].join(" "), /код 200/u);
+    assert.match(rows[3].join(" "), /Принята/u);
+    assert.match(rows[3].join(" "), /остатки за 10\.09\.2026/u);
+    assert.doesNotMatch(rows[3].join(" "), /код \d/u);
+    assert.match(
+      container.querySelector(".warehouse-1c-source + .warehouse-1c-source")
+        ?.textContent ?? "",
+      /Папка отчётов проверена .* Файлов в папке: 4\./u,
+    );
 
     const downloadButton = Array.from(
       container.querySelectorAll(".warehouse-1c-upload-download"),
@@ -742,6 +775,129 @@ test("warehouse 1C tab explains an empty store instead of an empty table", async
     dom.window.close();
   }
 });
+
+test("warehouse 1C journal shows the reports folder status in all four states", async () => {
+  const cases = [
+    {
+      reportsFolder: {
+        state: "ok",
+        checkedAt: "2026-09-10T07:40:00.000Z",
+        fileCount: 7,
+      },
+      expected: /^Папка отчётов проверена .+\. Файлов в папке: 7\.$/u,
+    },
+    {
+      reportsFolder: { state: "unavailable", checkedAt: "2026-09-10T07:40:00.000Z" },
+      expected:
+        /^Папка отчётов недоступна: сайт не может её прочитать\. Проверено .+\.$/u,
+    },
+    {
+      reportsFolder: { state: "waiting" },
+      expected:
+        /^Папка отчётов ещё не проверялась: первая проверка идёт сразу после запуска сайта\.$/u,
+    },
+    {
+      reportsFolder: { state: "disabled" },
+      expected: /^Чтение папки отчётов на этом сайте не настроено\.$/u,
+    },
+  ];
+
+  for (const { reportsFolder, expected } of cases) {
+    const text = await renderJournal({ uploads: [], reportsFolder });
+
+    assert.match(text.statusLine, expected, reportsFolder.state);
+    // Пустой журнал объясняет, откуда берутся файлы, а не ждёт запроса 1С.
+    assert.equal(
+      text.emptyNote,
+      "В папке отчётов 1С ещё не было ни одного файла.",
+    );
+  }
+
+  // Старый ответ без поля и среда, читающая основную базу, строки не получают.
+  const withoutField = await renderJournal({ uploads: [] });
+  const readOnly = await renderJournal({
+    uploads: [],
+    isReadOnlySource: true,
+    reportsFolder: { state: "disabled" },
+  });
+
+  assert.equal(withoutField.statusLine, undefined);
+  assert.equal(readOnly.statusLine, undefined);
+  assert.match(readOnly.text, /Данные основной базы/u);
+});
+
+async function renderJournal(uploadsPayload) {
+  const dom = new JSDOM(
+    '<!doctype html><html><body><div id="root"></div></body></html>',
+    { url: "http://127.0.0.1:5173/" },
+  );
+  const previousGlobals = captureDomGlobals();
+  const previousFetch = globalThis.fetch;
+  installDomGlobals(dom.window);
+  const React = await import("react");
+  const { createRoot } = await import("react-dom/client");
+
+  let root;
+  try {
+    const { Warehouse1cWorkspace } = await vite.ssrLoadModule(
+      "/src/Warehouse1c.tsx",
+    );
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input), "http://127.0.0.1:5173/");
+
+      if (url.pathname === "/api/warehouse-1c/stock-balances") {
+        return jsonResponse(buildStockPayload({
+          availableDates: ["2026-09-06"],
+          reportDate: "2026-09-06",
+          nomenclature: "ША-8",
+        }));
+      }
+      if (url.pathname === "/api/warehouse-1c/uploads") {
+        return jsonResponse(uploadsPayload);
+      }
+
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    };
+
+    const container = dom.window.document.querySelector("#root");
+    root = createRoot(container);
+    await React.act(async () => {
+      root.render(React.createElement(Warehouse1cWorkspace));
+    });
+    await waitFor(React, () => container.querySelector("tbody tr") !== null);
+
+    const journalTab = Array.from(
+      container.querySelectorAll(".laboratory-section-tabs button"),
+    ).find((button) => button.textContent === "Журнал загрузок");
+
+    await React.act(async () => {
+      journalTab.dispatchEvent(
+        new dom.window.MouseEvent("click", { bubbles: true }),
+      );
+    });
+    await waitFor(
+      React,
+      () => container.querySelector('[aria-label="Журнал загрузок 1С"] .laboratory-empty-note') !== null,
+    );
+
+    const journal = container.querySelector('[aria-label="Журнал загрузок 1С"]');
+    const sources = Array.from(journal.querySelectorAll(".warehouse-1c-source"))
+      .map((item) => item.textContent);
+
+    return {
+      text: journal.textContent,
+      // Первая строка — вводный текст, статус папки идёт сразу под ним.
+      statusLine: sources.find((item) =>
+        /^(Папка отчётов|Чтение папки отчётов)/u.test(item)),
+      emptyNote: journal.querySelector(".laboratory-empty-note").textContent,
+    };
+  } finally {
+    if (root) await React.act(async () => root.unmount());
+    globalThis.fetch = previousFetch;
+    restoreDomGlobals(previousGlobals);
+    dom.window.close();
+  }
+}
 
 function buildStockPayload({ availableDates, reportDate, nomenclature }) {
   return {

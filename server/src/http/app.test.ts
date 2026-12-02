@@ -104,6 +104,7 @@ import type {
   Warehouse1cStockReportImport,
   Warehouse1cUploadRecord,
 } from "../repositories/warehouse1cRepository.js";
+import { buildUnknownStructureWorkbookFile } from "../integrations/warehouse1cReportFixtures.js";
 import type { RailwayWagonsRepository } from "../repositories/railwayWagonsRepository.js";
 import type { RailwayReferenceRepository } from "../repositories/railwayReferenceRepository.js";
 import type { RailwayWagonOrder } from "../contracts/railwayWagons.js";
@@ -138,7 +139,7 @@ const config: ServerConfig = {
   ],
   runMigrationsOnStart: false,
   devAccessEnabled: true,
-  warehouse1cIntegration: { uploadApiKey: "test-1c-upload-api-key" },
+  warehouse1cIntegration: {},
   session: {
     cookieName: "smb_test_session",
     ttlHours: 12,
@@ -15030,286 +15031,13 @@ function readIsoTestReportDate(value: string | undefined) {
     : undefined;
 }
 
-test("1C stock report upload is guarded by the integration api key", async () => {
+test("the retired 1C upload request is no longer served", async () => {
   const saved: unknown[] = [];
   const uploadJournal: Warehouse1cUploadRecord[] = [];
   const warehouse1c: Warehouse1cRepository = {
     isReadOnly: false,
     async recordUpload(input) { uploadJournal.push(input); },
-    async markUploadParsed() {},
-    async listUploads() { return []; },
-    async readUploadFile() { return undefined; },
-    async listAccounts() {
-      return [{ code: "43", label: "Счёт 43 (Готовая продукция)" }];
-    },
-    async listReportDates() { return ["2026-08-23"]; },
-    async readStockReport() { return undefined; },
-    async saveStockReport(input) {
-      saved.push(input);
-      return {
-        reportId: `report-${input.accountCode}`,
-        rowCount: input.balances.length,
-        isReplaced: false,
-      };
-    },
-  };
-  const server = createApiServer({
-    config,
-    dispatcherSubmissions,
-    referenceDataSource: emptyReferenceDataSource,
-    warehouse1c,
-    audit: {
-      async record() {},
-      async listReport() { throw new Error("not used"); },
-    },
-    databaseTransaction: { async run(operation) { return operation(); } },
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address() as AddressInfo;
-  const baseUrl = `http://127.0.0.1:${address.port}/api/upload-report`;
-  const boundary = "----smb1cBoundary";
-  const body = buildStockReportUploadBody(boundary);
-
-  try {
-    const withoutKey = await fetch(baseUrl, {
-      method: "POST",
-      headers: { "Content-Type": `multipart/form-data; boundary=${boundary}` },
-      body,
-    });
-    assert.equal(withoutKey.status, 401);
-    assert.equal(saved.length, 0);
-
-    const wrongContentType = await fetch(baseUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": "test-1c-upload-api-key",
-      },
-      body: JSON.stringify({}),
-    });
-    assert.equal(wrongContentType.status, 415);
-
-    const accepted = await fetch(baseUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": `multipart/form-data; boundary=${boundary}`,
-        "x-api-key": "test-1c-upload-api-key",
-      },
-      body,
-    });
-    const payload = await accepted.json();
-
-    assert.equal(accepted.status, 200);
-    assert.equal(isRecord(payload) ? payload.success : undefined, true);
-    // Дата и счета приходят из файла, а не из запроса.
-    assert.equal(isRecord(payload) ? payload.reportDate : undefined, "2026-08-23");
-    assert.equal(isRecord(payload) ? payload.rows : undefined, 3);
-    assert.deepEqual(isRecord(payload) ? payload.reports : undefined, [
-      { accountCode: "43", rows: 2, replaced: false },
-      { accountCode: "10.01", rows: 1, replaced: false },
-    ]);
-    // Сводная выгрузка сохраняется отдельным отчётом на каждый счёт.
-    assert.deepEqual(
-      saved.map((item) => {
-        const report = item as {
-          accountCode: string;
-          accountLabel: string;
-          reportDate: string;
-          source: string;
-          sentAt: string;
-          balances: unknown[];
-        };
-        return {
-          accountCode: report.accountCode,
-          accountLabel: report.accountLabel,
-          reportDate: report.reportDate,
-          source: report.source,
-          sentAt: report.sentAt,
-          balances: report.balances,
-        };
-      }),
-      [
-        {
-          accountCode: "43",
-          accountLabel: "Счёт 43 (Готовая продукция)",
-          reportDate: "2026-08-23",
-          source: "1С:Предприятие",
-          sentAt: "2026-08-23T06:29:00",
-          balances: [
-            {
-              nomenclature: "ШБ-15 кер",
-              openingBalance: "594262.58",
-              closingBalance: "594262.58",
-              openingQuantity: "",
-              closingQuantity: "",
-            },
-            {
-              nomenclature: "ША-22 (вес 1,32)",
-              openingBalance: "-2045.53",
-              closingBalance: "-2045.53",
-              openingQuantity: "",
-              closingQuantity: "",
-            },
-          ],
-        },
-        {
-          accountCode: "10.01",
-          accountLabel: "Счёт 10.01 (Материалы)",
-          reportDate: "2026-08-23",
-          source: "1С:Предприятие",
-          sentAt: "2026-08-23T06:29:00",
-          balances: [
-            {
-              nomenclature: "ГАС-порошок",
-              openingBalance: "277693.47",
-              closingBalance: "277693.47",
-              openingQuantity: "",
-              closingQuantity: "",
-            },
-          ],
-        },
-      ],
-    );
-
-    // Журнал пишет и отказы: раньше отклонённая выгрузка не оставляла следа,
-    // и «данные не обновились» было неотличимо от «1С ничего не присылала».
-    assert.deepEqual(
-      uploadJournal.map((entry) => ({
-        outcome: entry.outcome,
-        statusCode: entry.statusCode,
-        fileName: entry.fileName,
-        reportDate: entry.reportDate,
-        accounts: entry.accounts,
-        rowCount: entry.rowCount,
-      })),
-      [
-        {
-          outcome: "rejected",
-          statusCode: 401,
-          fileName: "",
-          reportDate: undefined,
-          accounts: undefined,
-          rowCount: undefined,
-        },
-        {
-          outcome: "rejected",
-          statusCode: 415,
-          fileName: "",
-          reportDate: undefined,
-          accounts: undefined,
-          rowCount: undefined,
-        },
-        {
-          outcome: "accepted",
-          statusCode: 200,
-          fileName: "Остатки.xlsx",
-          reportDate: "2026-08-23",
-          accounts: "43, 10.01",
-          rowCount: 3,
-        },
-      ],
-    );
-    // Причина отказа сохраняется тем же текстом, что получила 1С.
-    assert.equal(uploadJournal[0]?.errorMessage, "Неверный API-ключ.");
-    // Оригинал ложится в журнал целиком: выгрузку можно скачать и открыть.
-    assert.equal(
-      uploadJournal[2]?.fileContent?.length,
-      uploadJournal[2]?.fileSize,
-    );
-    assert.equal(uploadJournal[2]?.errorMessage, undefined);
-  } finally {
-    server.close();
-    await once(server, "close");
-  }
-});
-
-test("1C upload of the hierarchical report saves amounts and quantities", async () => {
-  const saved: Warehouse1cStockReportImport[] = [];
-  const uploadJournal: Warehouse1cUploadRecord[] = [];
-  const warehouse1c: Warehouse1cRepository = {
-    isReadOnly: false,
-    async recordUpload(input) { uploadJournal.push(input); },
-    async markUploadParsed() {},
-    async listUploads() { return []; },
-    async readUploadFile() { return undefined; },
-    async listAccounts() { return []; },
-    async listReportDates() { return []; },
-    async readStockReport() { return undefined; },
-    async saveStockReport(input) {
-      saved.push(input);
-      return {
-        reportId: `report-${input.accountCode}`,
-        rowCount: input.balances.length,
-        isReplaced: false,
-      };
-    },
-  };
-  const server = createApiServer({
-    config,
-    dispatcherSubmissions,
-    referenceDataSource: emptyReferenceDataSource,
-    warehouse1c,
-    audit: {
-      async record() {},
-      async listReport() { throw new Error("not used"); },
-    },
-    databaseTransaction: { async run(operation) { return operation(); } },
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address() as AddressInfo;
-  const boundary = "----smb1cBoundary";
-
-  try {
-    const response = await fetch(
-      `http://127.0.0.1:${address.port}/api/upload-report`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": `multipart/form-data; boundary=${boundary}`,
-          "x-api-key": "test-1c-upload-api-key",
-        },
-        body: buildStockReportUploadBody(
-          boundary,
-          buildUnknownStructureWorkbookFile(),
-        ),
-      },
-    );
-    const payload = await response.json();
-
-    assert.equal(response.status, 200);
-    assert.equal(isRecord(payload) ? payload.parsed : undefined, true);
-    // Дата берётся из конца периода отчёта.
-    assert.equal(
-      isRecord(payload) ? payload.reportDate : undefined,
-      "2026-09-09",
-    );
-    // Итог по счёту и строка склада в разрез не идут — только номенклатура.
-    assert.deepEqual(saved.map((report) => report.balances), [[
-      {
-        nomenclature: "Шамот бокситовый 69",
-        warehouse: "Центральный Склад",
-        openingBalance: "0",
-        closingBalance: "1257929.75",
-        openingQuantity: "0",
-        closingQuantity: "69.89",
-      },
-    ]]);
-    assert.equal(uploadJournal[0]?.outcome, "accepted");
-    assert.equal(uploadJournal[0]?.reportDate, "2026-09-09");
-  } finally {
-    server.close();
-    await once(server, "close");
-  }
-});
-
-test("1C upload with an unknown structure is stored instead of refused", async () => {
-  const saved: unknown[] = [];
-  const uploadJournal: Warehouse1cUploadRecord[] = [];
-  const warehouse1c: Warehouse1cRepository = {
-    isReadOnly: false,
-    async recordUpload(input) { uploadJournal.push(input); },
+    async hasUpload() { return false; },
     async markUploadParsed() {},
     async listUploads() { return []; },
     async readUploadFile() { return undefined; },
@@ -15335,47 +15063,36 @@ test("1C upload with an unknown structure is stored instead of refused", async (
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address() as AddressInfo;
-  const boundary = "----smb1cBoundary";
+  const baseUrl = `http://127.0.0.1:${address.port}/api/upload-report`;
 
   try {
-    const response = await fetch(
-      `http://127.0.0.1:${address.port}/api/upload-report`,
-      {
+    // Отчёты 1С теперь читаются из папки; запрос на старый адрес получает
+    // обычный ответ для неизвестного пути, с ключом и без него.
+    for (const headers of [
+      {} as Record<string, string>,
+      { "x-api-key": "any-key-that-used-to-be-accepted" },
+    ]) {
+      const response = await fetch(baseUrl, {
         method: "POST",
         headers: {
-          "Content-Type": `multipart/form-data; boundary=${boundary}`,
-          "x-api-key": "test-1c-upload-api-key",
+          "Content-Type": "multipart/form-data; boundary=----smb1cBoundary",
+          ...headers,
         },
-        body: buildStockReportUploadBody(
-          boundary,
-          buildUnreadableWorkbookFile(),
-        ),
-      },
-    );
-    const payload = await response.json();
+        body: "------smb1cBoundary--\r\n",
+      });
+      const unknown = await fetch(
+        `http://127.0.0.1:${address.port}/api/no-such-route`,
+        { method: "POST" },
+      );
 
-    // Незнакомая структура больше не теряет файл: приём отвечает успехом.
-    assert.equal(response.status, 200);
-    assert.equal(isRecord(payload) ? payload.success : undefined, true);
-    assert.equal(isRecord(payload) ? payload.parsed : undefined, false);
-    assert.match(
-      isRecord(payload) && typeof payload.message === "string"
-        ? payload.message
-        : "",
-      /не разобраны/u,
-    );
-    // Остатки при этом не трогаются: разбирать было нечего.
+      assert.equal(response.status, unknown.status);
+      assert.notEqual(response.status, 200);
+      assert.notEqual(response.status, 401);
+      assert.notEqual(response.status, 503);
+    }
+
     assert.equal(saved.length, 0);
-    // В журнале выгрузка принята, но без разбора — с причиной и с файлом.
-    assert.equal(uploadJournal.length, 1);
-    assert.equal(uploadJournal[0]?.outcome, "accepted");
-    assert.equal(uploadJournal[0]?.statusCode, 200);
-    assert.equal(uploadJournal[0]?.reportDate, undefined);
-    assert.match(
-      uploadJournal[0]?.errorMessage ?? "",
-      /Не нашли шапку таблицы/u,
-    );
-    assert.ok((uploadJournal[0]?.fileContent?.length ?? 0) > 0);
+    assert.equal(uploadJournal.length, 0);
   } finally {
     server.close();
     await once(server, "close");
@@ -15398,6 +15115,7 @@ test("1C stock balances open only for the warehouse tab capability", async () =>
   const warehouse1c: Warehouse1cRepository = {
     isReadOnly: false,
     async recordUpload(input) { uploadJournal.push(input); },
+    async hasUpload() { return false; },
     async markUploadParsed() {},
     async listUploads() { return []; },
     async readUploadFile() { return undefined; },
@@ -15496,6 +15214,7 @@ test("1C stored upload is parsed again on demand", async () => {
   const warehouse1c: Warehouse1cRepository = {
     isReadOnly: false,
     async recordUpload() {},
+    async hasUpload() { return false; },
     async markUploadParsed(id, input) { marked.push({ id, ...input }); },
     async listUploads() { return []; },
     async readUploadFile(id) {
@@ -15597,6 +15316,7 @@ test("1C upload journal and its files open only for the warehouse tab capability
   const warehouse1c: Warehouse1cRepository = {
     isReadOnly: false,
     async recordUpload(input) { uploadJournal.push(input); },
+    async hasUpload() { return false; },
     async markUploadParsed() {},
     async listUploads(limit) {
       requestedLimits.push(limit);
@@ -15639,6 +15359,13 @@ test("1C upload journal and its files open only for the warehouse tab capability
     referenceDataSource: emptyReferenceDataSource,
     authService: buildAuthService({ profile }),
     warehouse1c,
+    warehouse1cReportsFolder: {
+      readStatus: () => ({
+        state: "ok",
+        checkedAt: "2026-09-09T07:40:00.000Z",
+        fileCount: 3,
+      }),
+    },
     audit: {
       async record() {},
       async listReport() { throw new Error("not used"); },
@@ -15678,6 +15405,12 @@ test("1C upload journal and its files open only for the warehouse tab capability
       },
     ]);
     assert.deepEqual(requestedLimits, [50]);
+    // Состояние папки отчётов приходит без пути к ней.
+    assert.deepEqual(isRecord(payload) ? payload.reportsFolder : undefined, {
+      state: "ok",
+      checkedAt: "2026-09-09T07:40:00.000Z",
+      fileCount: 3,
+    });
 
     // Оригинал отдаётся файлом на скачивание, а не открывается в браузере.
     const file = await fetch(`${baseUrl}/uploads/upload-1/file`, { headers });
@@ -15730,7 +15463,61 @@ test("1C upload journal and its files open only for the warehouse tab capability
   }
 });
 
-test("read-only warehouse source serves balances but refuses uploads", async () => {
+test("1C upload journal reports an unconfigured reports folder as disabled", async () => {
+  const profile: ServerUserProfile = {
+    ...buildProductionProfile("business_owner"),
+    activeAccess: {
+      ...buildProductionProfile("business_owner").activeAccess,
+      navigationItems: ["business.warehouse_1c"],
+      capabilities: ["business.view_warehouse_1c"],
+    },
+  };
+  const warehouse1c: Warehouse1cRepository = {
+    isReadOnly: false,
+    async recordUpload() {},
+    async hasUpload() { return false; },
+    async markUploadParsed() {},
+    async listUploads() { return []; },
+    async readUploadFile() { return undefined; },
+    async listAccounts() { return []; },
+    async listReportDates() { return []; },
+    async readStockReport() { return undefined; },
+    async saveStockReport() { throw new Error("not used"); },
+  };
+  const server = createApiServer({
+    config: productionConfig,
+    dispatcherSubmissions,
+    referenceDataSource: emptyReferenceDataSource,
+    authService: buildAuthService({ profile }),
+    warehouse1c,
+    audit: {
+      async record() {},
+      async listReport() { throw new Error("not used"); },
+    },
+    databaseTransaction: { async run(operation) { return operation(); } },
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address() as AddressInfo;
+
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/api/warehouse-1c/uploads`,
+      { headers: { Cookie: `${productionConfig.session.cookieName}=prod-session` } },
+    );
+    const payload = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(isRecord(payload) ? payload.reportsFolder : undefined, {
+      state: "disabled",
+    });
+  } finally {
+    server.close();
+    await once(server, "close");
+  }
+});
+
+test("read-only warehouse source serves balances and the journal without a reports folder", async () => {
   const profile: ServerUserProfile = {
     ...buildProductionProfile("business_owner"),
     activeAccess: {
@@ -15743,6 +15530,7 @@ test("read-only warehouse source serves balances but refuses uploads", async () 
   const warehouse1c: Warehouse1cRepository = {
     isReadOnly: true,
     async recordUpload(input) { uploadJournal.push(input); },
+    async hasUpload() { return false; },
     async markUploadParsed() {},
     async listUploads() { return []; },
     async readUploadFile() { return undefined; },
@@ -15778,6 +15566,10 @@ test("read-only warehouse source serves balances but refuses uploads", async () 
     referenceDataSource: emptyReferenceDataSource,
     authService: buildAuthService({ profile }),
     warehouse1c,
+    warehouse1cReportsFolder: {
+      // Даже если бы папка была настроена, среда с чужой базой её состояние не отдаёт.
+      readStatus: () => ({ state: "waiting" }),
+    },
     audit: {
       async record() {},
       async listReport() { throw new Error("not used"); },
@@ -15788,33 +15580,8 @@ test("read-only warehouse source serves balances but refuses uploads", async () 
   await once(server, "listening");
   const address = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${address.port}`;
-  const boundary = "----smb1cBoundary";
 
   try {
-    const upload = await fetch(`${baseUrl}/api/upload-report`, {
-      method: "POST",
-      headers: {
-        "Content-Type": `multipart/form-data; boundary=${boundary}`,
-        "x-api-key": "test-1c-upload-api-key",
-      },
-      body: buildStockReportUploadBody(boundary),
-    });
-
-    // Ключ верный, но писать в чужую базу нельзя.
-    assert.equal(upload.status, 409);
-
-    const wrongKey = await fetch(`${baseUrl}/api/upload-report`, {
-      method: "POST",
-      headers: {
-        "Content-Type": `multipart/form-data; boundary=${boundary}`,
-        "x-api-key": "wrong-key",
-      },
-      body: buildStockReportUploadBody(boundary),
-    });
-
-    // Ответ тот же: читающая среда не подсказывает, верен ли ключ.
-    assert.equal(wrongKey.status, 409);
-
     const response = await fetch(
       `${baseUrl}/api/warehouse-1c/stock-balances`,
       { headers: { Cookie: `${config.session.cookieName}=prod-session` } },
@@ -15833,237 +15600,27 @@ test("read-only warehouse source serves balances but refuses uploads", async () 
         : undefined,
       "2026-08-23",
     );
+
+    const journal = await fetch(`${baseUrl}/api/warehouse-1c/uploads`, {
+      headers: { Cookie: `${config.session.cookieName}=prod-session` },
+    });
+    const journalPayload = await journal.json();
+
+    assert.equal(journal.status, 200);
+    assert.equal(
+      isRecord(journalPayload) ? journalPayload.isReadOnlySource : undefined,
+      true,
+    );
+    assert.equal(
+      isRecord(journalPayload) ? "reportsFolder" in journalPayload : undefined,
+      false,
+    );
+    assert.equal(uploadJournal.length, 0);
   } finally {
     server.close();
     await once(server, "close");
   }
 });
-
-function buildStockReportUploadBody(
-  boundary: string,
-  content = buildStockReportWorkbookFile(),
-) {
-  const parts: Buffer[] = [];
-  const push = (headers: string, content: Buffer) => {
-    parts.push(
-      Buffer.from(`--${boundary}\r\n${headers}\r\n\r\n`, "utf8"),
-      content,
-      Buffer.from("\r\n", "utf8"),
-    );
-  };
-
-  push(
-    'Content-Disposition: form-data; name="file"; filename="Остатки.xlsx"\r\n' +
-      "Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    content,
-  );
-  push(
-    'Content-Disposition: form-data; name="timestamp"',
-    Buffer.from("2026-08-23T06:29:00", "utf8"),
-  );
-  push(
-    'Content-Disposition: form-data; name="source"',
-    Buffer.from("1С:Предприятие", "utf8"),
-  );
-  parts.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
-
-  return Buffer.concat(parts);
-}
-
-/** Минимальная книга Excel без сжатия: разбор `.xlsx` проверяется целиком. */
-function buildStockReportWorkbookFile() {
-  return buildStoredZipArchive([
-    {
-      name: "xl/workbook.xml",
-      content:
-        '<workbook><sheets><sheet name="Остатки" sheetId="1" r:id="rId1"/>' +
-        "</sheets></workbook>",
-    },
-    {
-      name: "xl/_rels/workbook.xml.rels",
-      content:
-        '<Relationships><Relationship Id="rId1" ' +
-        'Target="worksheets/sheet1.xml"/></Relationships>',
-    },
-    {
-      name: "xl/worksheets/sheet1.xml",
-      content:
-        "<worksheet><sheetData>" +
-        inlineRow(1, ["Сводный отчёт по материалам и готовой продукции"]) +
-        inlineRow(2, ["Период: 23.08.2026 - 23.08.2026"]) +
-        inlineRow(4, ["Счёт 43 (Готовая продукция)"]) +
-        inlineRow(5, stockReportColumnCaptions) +
-        inlineRow(6, [
-          "43", "ШБ-15 кер", "594 262,58", "0", "0", "0", "594 262,58", "0",
-        ]) +
-        inlineRow(7, [
-          "43", "ША-22 (вес 1,32)", "-2 045,53", "0", "0", "0", "-2 045,53", "0",
-        ]) +
-        inlineRow(9, ["Счёт 10.01 (Материалы)"]) +
-        inlineRow(10, stockReportColumnCaptions) +
-        inlineRow(11, [
-          "10.01", "ГАС-порошок", "277 693,47", "0", "0", "0", "277 693,47", "0",
-        ]) +
-        "</sheetData></worksheet>",
-    },
-  ]);
-}
-
-/**
- * Лист, в котором шапки остатков нет вовсе: разбору не за что зацепиться,
- * поэтому файл принимается и сохраняется, но остатки из него не выходят.
- */
-function buildUnreadableWorkbookFile() {
-  return buildStoredZipArchive([
-    {
-      name: "xl/workbook.xml",
-      content:
-        '<workbook><sheets><sheet name="Лист_1" sheetId="1" r:id="rId1"/>' +
-        "</sheets></workbook>",
-    },
-    {
-      name: "xl/_rels/workbook.xml.rels",
-      content:
-        '<Relationships><Relationship Id="rId1" ' +
-        'Target="worksheets/sheet1.xml"/></Relationships>',
-    },
-    {
-      name: "xl/worksheets/sheet1.xml",
-      content:
-        "<worksheet><sheetData>" +
-        inlineRow(1, ["Сводный отчёт по материалам и готовой продукции"]) +
-        inlineRow(2, ["Период: 01.01.2020 - 09.09.2026"]) +
-        inlineRow(4, ["Позиция", "Штук"]) +
-        inlineRow(5, ["ША-8", "12"]) +
-        "</sheetData></worksheet>",
-    },
-  ]);
-}
-
-/**
- * Структура сводного отчёта, на которую 1С перешла: шапка
- * «Счет / Склад / Номенклатура» в две строки, иерархия склад → номенклатура и
- * пара строк «БУ» (рубли) и «Кол» (количество) на позицию.
- */
-function buildUnknownStructureWorkbookFile() {
-  return buildStoredZipArchive([
-    {
-      name: "xl/workbook.xml",
-      content:
-        '<workbook><sheets><sheet name="Лист_1" sheetId="1" r:id="rId1"/>' +
-        "</sheets></workbook>",
-    },
-    {
-      name: "xl/_rels/workbook.xml.rels",
-      content:
-        '<Relationships><Relationship Id="rId1" ' +
-        'Target="worksheets/sheet1.xml"/></Relationships>',
-    },
-    {
-      name: "xl/worksheets/sheet1.xml",
-      content:
-        "<worksheet><sheetData>" +
-        inlineRow(1, ["Сводный отчёт по материалам и готовой продукции"]) +
-        inlineRow(2, ["Период: 01.01.2020 - 09.09.2026"]) +
-        inlineRow(5, ["Счёт 43 (Готовая продукция)"]) +
-        inlineRow(6, [
-          "Счет / Склад / Номенклатура", "Показатели",
-          "Сальдо на начало периода", "", "Обороты за период", "",
-          "Сальдо на конец периода", "",
-        ]) +
-        inlineRow(7, [
-          "", "", "Дебет", "Кредит", "Дебет", "Кредит", "Дебет", "Кредит",
-        ]) +
-        inlineRow(8, [
-          "43", "БУ", "130 559 980,47", "0", "3 083 452 670,55",
-          "3 078 532 357,52", "135 480 293,50", "0",
-        ]) +
-        inlineRow(9, ["", "Кол", "18 434,060", "0", "0", "0", "8 538,890", "0"]) +
-        inlineRow(10, [
-          "    Центральный Склад", "БУ", "0", "0", "0", "0", "1 257 929,75", "0",
-        ]) +
-        inlineRow(11, ["", "Кол", "0", "0", "0", "0", "69,890", "0"]) +
-        inlineRow(12, [
-          "        Шамот бокситовый 69", "БУ", "0", "0", "0", "0",
-          "1 257 929,75", "0",
-        ]) +
-        inlineRow(13, ["", "Кол", "0", "0", "0", "0", "69,890", "0"]) +
-        "</sheetData>" +
-        '<mergeCells count="2">' +
-        '<mergeCell ref="C6:D6"/><mergeCell ref="A6:A7"/>' +
-        "</mergeCells></worksheet>",
-    },
-  ]);
-}
-
-const stockReportColumnCaptions = [
-  "Счет",
-  "Номенклатура",
-  "Ост.Дебет нач.",
-  "Ост.Кредит нач.",
-  "Оборот Дебет",
-  "Оборот Кредит",
-  "Ост.Дебет кон.",
-  "Ост.Кредит кон.",
-];
-
-function inlineRow(rowNumber: number, values: string[]) {
-  const cells = values
-    .map((value, index) =>
-      `<c r="${String.fromCharCode(65 + index)}${rowNumber}" t="inlineStr">` +
-      `<is><t>${escapeXml(value)}</t></is></c>`)
-    .join("");
-
-  return `<row r="${rowNumber}">${cells}</row>`;
-}
-
-function escapeXml(value: string) {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
-}
-
-function buildStoredZipArchive(entries: { name: string; content: string }[]) {
-  const locals: Buffer[] = [];
-  const directory: Buffer[] = [];
-  let offset = 0;
-
-  for (const entry of entries) {
-    const name = Buffer.from(entry.name, "utf8");
-    const content = Buffer.from(entry.content, "utf8");
-    const localHeader = Buffer.alloc(30);
-
-    localHeader.writeUInt32LE(0x04034b50, 0);
-    localHeader.writeUInt16LE(20, 4);
-    localHeader.writeUInt32LE(content.length, 18);
-    localHeader.writeUInt32LE(content.length, 22);
-    localHeader.writeUInt16LE(name.length, 26);
-    locals.push(localHeader, name, content);
-
-    const centralHeader = Buffer.alloc(46);
-
-    centralHeader.writeUInt32LE(0x02014b50, 0);
-    centralHeader.writeUInt32LE(content.length, 20);
-    centralHeader.writeUInt32LE(content.length, 24);
-    centralHeader.writeUInt16LE(name.length, 28);
-    centralHeader.writeUInt32LE(offset, 42);
-    directory.push(centralHeader, name);
-
-    offset += localHeader.length + name.length + content.length;
-  }
-
-  const directoryBuffer = Buffer.concat(directory);
-  const end = Buffer.alloc(22);
-
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(entries.length, 8);
-  end.writeUInt16LE(entries.length, 10);
-  end.writeUInt32LE(directoryBuffer.length, 12);
-  end.writeUInt32LE(offset, 16);
-
-  return Buffer.concat([...locals, directoryBuffer, end]);
-}
 
 test("railway wagon section gates each stage by the position role", async () => {
   const profile: ServerUserProfile = {

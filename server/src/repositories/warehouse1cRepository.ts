@@ -29,7 +29,7 @@ export type Warehouse1cStockReportImportResult = {
   isReplaced: boolean;
 };
 
-/** Одна попытка приёма выгрузки: и принятая, и отклонённая. */
+/** Один файл, прочитанный сайтом: и принятый, и отклонённый. */
 export type Warehouse1cUploadRecord = {
   outcome: Warehouse1cUploadOutcome;
   statusCode: number;
@@ -43,6 +43,14 @@ export type Warehouse1cUploadRecord = {
   accounts?: string;
   rowCount?: number;
   errorMessage?: string;
+};
+
+/** Ключ файла из папки отчётов: по нему видно, что файл уже прочитан. */
+export type Warehouse1cUploadKey = {
+  source: string;
+  fileName: string;
+  fileSize: number;
+  sentAt: string;
 };
 
 export type Warehouse1cUploadFile = {
@@ -73,6 +81,8 @@ export type Warehouse1cRepository = {
     input: Warehouse1cStockReportImport,
   ) => Promise<Warehouse1cStockReportImportResult>;
   recordUpload: (input: Warehouse1cUploadRecord) => Promise<void>;
+  /** Есть ли в журнале запись с таким ключом; содержимое файла не читается. */
+  hasUpload: (key: Warehouse1cUploadKey) => Promise<boolean>;
   markUploadParsed: (
     id: string,
     input: { reportDate: string; accounts: string; rowCount: number },
@@ -138,7 +148,7 @@ const balanceInsertChunkSize = 500;
 
 /**
  * Больше этого размера файл в журнал не кладётся: реальная выгрузка весит
- * сотни килобайт, а blob под лимит приёмника в 20 МБ упёрся бы в
+ * сотни килобайт, а blob под предел размера файла в 20 МБ упёрся бы в
  * `max_allowed_packet` и уронил бы запись журнала вместе с самим импортом.
  * Запись при этом сохраняется — без содержимого.
  */
@@ -361,7 +371,7 @@ export function createWarehouse1cRepository(
     /**
      * Журнал пишется и для отклонённой выгрузки, поэтому запись не привязана к
      * отчёту. В режиме чтения запись пропускается молча: писать в чужую базу
-     * нельзя, а сам приёмник в этом режиме и так отвечает `409`.
+     * нельзя, а папку отчётов такая среда и так не читает.
      */
     async recordUpload(input) {
       if (isReadOnly) return;
@@ -405,6 +415,21 @@ export function createWarehouse1cRepository(
           emptyToNull(input.errorMessage ?? ""),
         ],
       );
+    },
+
+    async hasUpload(key) {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `select 1 as present
+        from warehouse_1c_uploads
+        where source = ?
+          and file_name = ?
+          and file_size = ?
+          and sent_at = ?
+        limit 1`,
+        [key.source, key.fileName, key.fileSize, key.sentAt],
+      );
+
+      return rows.length > 0;
     },
 
     /**

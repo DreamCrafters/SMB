@@ -37,7 +37,7 @@ import {
   listIncidentLocations,
   mergeIncidentLocationOptions,
 } from "../domain/incidentLocations.js";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { ServerConfig } from "../config/env.js";
 import {
@@ -447,16 +447,14 @@ import {
 import {
   buildWarehouse1cAccounts,
   selectWarehouse1cAccountCode,
+  type Warehouse1cReportsFolderStatus,
 } from "../contracts/warehouse1c.js";
 import { parseWarehouse1cStockReport } from "../domain/warehouse1cStockReport.js";
 import {
   readXlsxWorkbook,
   XlsxFormatError,
 } from "../integrations/xlsxWorkbook.js";
-import {
-  parseMultipartFormData,
-  readMultipartBoundary,
-} from "./multipartFormData.js";
+import { saveWarehouse1cStockReports } from "../services/warehouse1cReportImport.js";
 import type { Warehouse1cRepository } from "../repositories/warehouse1cRepository.js";
 import {
   buildRailwayWagonTotals,
@@ -530,6 +528,8 @@ type AppDependencies = {
   initiativeModules?: InitiativeModules;
   boardAssignments?: BoardAssignmentsRepository;
   warehouse1c?: Warehouse1cRepository;
+  /** Состояние чтения папки отчётов 1С; без него сайт отвечает «не настроено». */
+  warehouse1cReportsFolder?: { readStatus: () => Warehouse1cReportsFolderStatus };
   railwayWagons?: RailwayWagonsRepository;
   railwayReference?: RailwayReferenceRepository;
   boardAssignmentMaterials?: BoardAssignmentMaterialsSource;
@@ -572,9 +572,6 @@ const maxBodyBytes = 100_000;
 /** Полный паспорт Коллегии: девять текстов до 4000 символов кириллицей и график. */
 const maxCollegiumPassportBodyBytes = 400_000;
 const maxBoardAssignmentDocumentBytes = 10_000_000;
-/** Выгрузка остатков из 1С — это несколько сотен строк, мегабайты не нужны. */
-const maxWarehouse1cUploadBytes = 20_000_000;
-const warehouse1cUploadPath = "/api/upload-report";
 const warehouse1cStockBalancesPath = "/api/warehouse-1c/stock-balances";
 const warehouse1cUploadsPath = "/api/warehouse-1c/uploads";
 /** Журнал открывается последними выгрузками: их по одной в день. */
@@ -688,6 +685,7 @@ export function createApiServer({
   initiativeModules,
   boardAssignments,
   warehouse1c,
+  warehouse1cReportsFolder,
   railwayWagons,
   railwayReference,
   boardAssignmentMaterials = createBoardAssignmentMaterialsSource(),
@@ -1703,17 +1701,6 @@ export function createApiServer({
         return;
       }
 
-      if (url.pathname === warehouse1cUploadPath) {
-        await handleWarehouse1cUpload({
-          req,
-          res,
-          config,
-          warehouse1c,
-          databaseTransaction,
-        });
-        return;
-      }
-
       if (url.pathname === warehouse1cUploadsPath) {
         await handleWarehouse1cUploads({
           req,
@@ -1724,6 +1711,7 @@ export function createApiServer({
           authService,
           accounts,
           warehouse1c,
+          reportsFolder: warehouse1cReportsFolder,
         });
         return;
       }
@@ -10818,324 +10806,6 @@ function buildPositionAuditDetails(position: AdminPositionSummary) {
   ];
 }
 
-/**
- * Интеграция с 1С: приёмник выгрузки остатков. Отправитель — служба 1С по
- * расписанию, поэтому здесь нет сессии и CSRF-защиты — доступ даёт общий ключ
- * `ONEC_UPLOAD_API_KEY`, а сам отчёт целиком описывает себя: дату остатков и
- * счёт разбор берёт из файла.
- */
-async function handleWarehouse1cUpload({
-  req,
-  res,
-  config,
-  warehouse1c,
-  databaseTransaction,
-}: {
-  req: IncomingMessage;
-  res: ServerResponse;
-  config: ServerConfig;
-  warehouse1c: Warehouse1cRepository | undefined;
-  databaseTransaction: DatabaseTransactionRunner;
-}) {
-  if (req.method !== "POST") {
-    sendJson(res, 405, {
-      error: {
-        code: "access_denied",
-        message: "Отчёт 1С принимается только методом POST.",
-      },
-    });
-    return;
-  }
-
-  const repository = warehouse1c;
-
-  if (repository === undefined) {
-    sendJson(res, 503, {
-      error: {
-        code: "server_error",
-        message: "Хранилище остатков 1С не настроено.",
-      },
-    });
-    return;
-  }
-
-  const result = await readWarehouse1cUploadResult({
-    req,
-    config,
-    repository,
-    databaseTransaction,
-  });
-
-  await recordWarehouse1cUpload(repository, result);
-  sendJson(res, result.statusCode, result.payload);
-}
-
-/**
- * Итог приёма отдельным значением, а не сразу ответом: журнал должен получить
- * и отклонённые выгрузки, а у отказа несколько выходов из разбора. Одна точка
- * ответа гарантирует, что записаны все.
- */
-type Warehouse1cUploadResult = {
-  statusCode: number;
-  payload: JsonPayload;
-  file?: { fileName: string; checksum: string; content: Buffer };
-  source?: string;
-  sentAt?: string;
-  reportDate?: string;
-  accounts?: string;
-  rowCount?: number;
-  errorMessage?: string;
-};
-
-type Warehouse1cUploadSender = Pick<
-  Warehouse1cUploadResult,
-  "file" | "source" | "sentAt"
->;
-
-/**
- * Запись журнала не должна ломать сам приём: файл уже разобран и сохранён, и
- * падение журнала — не повод ответить 1С ошибкой на принятую выгрузку.
- */
-async function recordWarehouse1cUpload(
-  repository: Warehouse1cRepository,
-  result: Warehouse1cUploadResult,
-) {
-  try {
-    await repository.recordUpload({
-      outcome: result.statusCode === 200 ? "accepted" : "rejected",
-      statusCode: result.statusCode,
-      fileName: result.file?.fileName ?? "",
-      ...(result.file === undefined
-        ? {}
-        : {
-            fileSize: result.file.content.length,
-            fileChecksum: result.file.checksum,
-            fileContent: result.file.content,
-          }),
-      ...(result.source === undefined ? {} : { source: result.source }),
-      ...(result.sentAt === undefined ? {} : { sentAt: result.sentAt }),
-      ...(result.reportDate === undefined
-        ? {}
-        : { reportDate: result.reportDate }),
-      ...(result.accounts === undefined ? {} : { accounts: result.accounts }),
-      ...(result.rowCount === undefined ? {} : { rowCount: result.rowCount }),
-      ...(result.errorMessage === undefined
-        ? {}
-        : { errorMessage: result.errorMessage }),
-    });
-  } catch (error) {
-    console.warn("warehouse_1c_upload.journal_write_failed", error);
-  }
-}
-
-/**
- * 1С меняет структуру отчёта, и отказ на нераспознанный файл терял его целиком.
- * Такой файл принимается и сохраняется: остатки не обновляются, но выгрузку
- * видно в журнале и можно открыть как есть. Причина хранится там же, поэтому
- * «принят» не значит «разобран».
- */
-function warehouse1cUploadStored(
-  reason: string,
-  sender: Warehouse1cUploadSender,
-): Warehouse1cUploadResult {
-  return {
-    statusCode: 200,
-    payload: {
-      success: true,
-      parsed: false,
-      message: `Файл принят и сохранён, но остатки из него не разобраны: ${reason}`,
-      ...(sender.file === undefined
-        ? {}
-        : { filename: sender.file.fileName, size: sender.file.content.length }),
-    },
-    errorMessage: reason,
-    ...sender,
-  };
-}
-
-function warehouse1cUploadFailure(
-  statusCode: number,
-  code: "access_denied" | "server_error" | "unauthenticated" | "invalid_response",
-  message: string,
-  sender: Warehouse1cUploadSender = {},
-): Warehouse1cUploadResult {
-  return {
-    statusCode,
-    payload: { error: { code, message } },
-    errorMessage: message,
-    ...sender,
-  };
-}
-
-async function readWarehouse1cUploadResult({
-  req,
-  config,
-  repository,
-  databaseTransaction,
-}: {
-  req: IncomingMessage;
-  config: ServerConfig;
-  repository: Warehouse1cRepository;
-  databaseTransaction: DatabaseTransactionRunner;
-}): Promise<Warehouse1cUploadResult> {
-  /**
-   * Режим чтения проверяется до ключа. Иначе среда, которая всё равно ничего
-   * не запишет, отвечала бы по-разному на верный и неверный ключ и работала
-   * оракулом для его подбора — а ключ у сред может совпадать.
-   */
-  if (repository.isReadOnly) {
-    return warehouse1cUploadFailure(
-      409,
-      "access_denied",
-      "Этот сайт показывает остатки основной базы и выгрузки не принимает.",
-    );
-  }
-
-  const uploadApiKey = config.warehouse1cIntegration.uploadApiKey;
-
-  if (uploadApiKey === undefined) {
-    return warehouse1cUploadFailure(
-      503,
-      "server_error",
-      "Приём отчётов 1С не настроен.",
-    );
-  }
-
-  if (!isMatchingUploadApiKey(req.headers["x-api-key"], uploadApiKey)) {
-    return warehouse1cUploadFailure(401, "unauthenticated", "Неверный API-ключ.");
-  }
-
-  const boundary = readMultipartBoundary(req.headers["content-type"]);
-
-  if (boundary === undefined) {
-    return warehouse1cUploadFailure(
-      415,
-      "invalid_response",
-      "Отчёт нужно отправлять как multipart/form-data.",
-    );
-  }
-
-  let body: Buffer;
-
-  try {
-    body = await readBinaryBody(req, maxWarehouse1cUploadBytes);
-  } catch (error) {
-    if (error instanceof RequestBodyTooLargeError) {
-      return warehouse1cUploadFailure(
-        413,
-        "invalid_response",
-        "Файл отчёта больше 20 МБ.",
-      );
-    }
-    throw error;
-  }
-
-  const form = parseMultipartFormData(body, boundary);
-  const file = form?.files.find((item) => item.fieldName === "file") ??
-    form?.files[0];
-  const source = (form?.fields.source ?? "").trim().slice(0, 120);
-  const sentAt = (form?.fields.timestamp ?? "").trim().slice(0, 40);
-  const sender: Warehouse1cUploadSender = {
-    ...(source === "" ? {} : { source }),
-    ...(sentAt === "" ? {} : { sentAt }),
-  };
-
-  if (form === undefined || file === undefined) {
-    return warehouse1cUploadFailure(
-      400,
-      "invalid_response",
-      "Файл не передан.",
-      sender,
-    );
-  }
-
-  const fileName = file.fileName.slice(0, 255);
-  const fileChecksum = createHash("sha256").update(file.content).digest("hex");
-  const uploaded: Warehouse1cUploadSender = {
-    ...sender,
-    file: { fileName, checksum: fileChecksum, content: file.content },
-  };
-
-  if (!/\.xlsx$/iu.test(file.fileName)) {
-    return warehouse1cUploadFailure(
-      415,
-      "invalid_response",
-      "Отчёт принимается только в формате .xlsx.",
-      uploaded,
-    );
-  }
-
-  let parsed;
-
-  try {
-    parsed = parseWarehouse1cStockReport(readXlsxWorkbook(file.content));
-  } catch (error) {
-    if (error instanceof XlsxFormatError) {
-      return warehouse1cUploadStored(error.message, uploaded);
-    }
-    throw error;
-  }
-
-  if (!parsed.ok) {
-    return warehouse1cUploadStored(parsed.errors.join(" "), uploaded);
-  }
-
-  const report = parsed.value;
-  /**
-   * Сводная выгрузка держит несколько счетов, и каждый сохраняется отдельным
-   * отчётом. Всё одной транзакцией: половина загруженных счетов хуже, чем
-   * отклонённый файл.
-   */
-  const saved = await databaseTransaction.run(async () => {
-    const results = [];
-
-    for (const account of report.accounts) {
-      const result = await repository.saveStockReport({
-        accountCode: account.accountCode,
-        accountLabel: account.accountLabel,
-        reportDate: report.reportDate,
-        fileName,
-        fileChecksum,
-        fileSize: file.content.length,
-        source,
-        sentAt,
-        balances: account.balances,
-      });
-
-      results.push({
-        accountCode: account.accountCode,
-        rows: result.rowCount,
-        replaced: result.isReplaced,
-      });
-    }
-
-    return results;
-  });
-
-  return {
-    statusCode: 200,
-    payload: {
-      success: true,
-      parsed: true,
-      message: `Остатки за ${report.reportDate}: ${
-        saved
-          .map((item) => `счёт ${item.accountCode} — ${item.rows} строк`)
-          .join(", ")
-      }.`,
-      filename: file.fileName,
-      size: file.content.length,
-      reportDate: report.reportDate,
-      reports: saved,
-      rows: saved.reduce((total, item) => total + item.rows, 0),
-      skippedDuplicates: report.skippedDuplicates,
-    },
-    ...uploaded,
-    reportDate: report.reportDate,
-    accounts: saved.map((item) => item.accountCode).join(", ").slice(0, 255),
-    rowCount: saved.reduce((total, item) => total + item.rows, 0),
-  };
-}
-
 async function handleWarehouse1cStockBalances({
   req,
   res,
@@ -11214,9 +10884,11 @@ async function handleWarehouse1cStockBalances({
 }
 
 /**
- * Журнал приёма выгрузок 1С — второй вид того же раздела, поэтому открывает
- * его та же capability, что и остатки. Содержимое файлов в список не идёт: за
- * оригиналом отдельный запрос, иначе ответ раздувался бы мегабайтами.
+ * Журнал выгрузок 1С — второй вид того же раздела, поэтому открывает его та же
+ * capability, что и остатки. Содержимое файлов в список не идёт: за оригиналом
+ * отдельный запрос, иначе ответ раздувался бы мегабайтами. Состояние папки
+ * отчётов приходит без пути к ней; среде, читающей основную базу, его не
+ * отдают: папку читает основной сайт, а не она.
  */
 async function handleWarehouse1cUploads({
   req,
@@ -11227,6 +10899,7 @@ async function handleWarehouse1cUploads({
   authService,
   accounts,
   warehouse1c,
+  reportsFolder,
 }: {
   req: IncomingMessage;
   res: ServerResponse;
@@ -11236,6 +10909,7 @@ async function handleWarehouse1cUploads({
   authService: AuthSessionService | undefined;
   accounts?: AccountsRepository | undefined;
   warehouse1c: Warehouse1cRepository | undefined;
+  reportsFolder: { readStatus: () => Warehouse1cReportsFolderStatus } | undefined;
 }) {
   if (req.method !== "GET") {
     sendJson(res, 405, {
@@ -11279,15 +10953,19 @@ async function handleWarehouse1cUploads({
         ? requestedLimit
         : defaultWarehouse1cUploadListSize,
     ),
-    ...(warehouse1c.isReadOnly ? { isReadOnlySource: true } : {}),
+    ...(warehouse1c.isReadOnly
+      ? { isReadOnlySource: true }
+      : {
+          reportsFolder: reportsFolder?.readStatus() ?? { state: "disabled" },
+        }),
   });
 }
 
 /**
- * Повторный разбор уже принятой выгрузки. Разбор идёт в момент приёма, поэтому
- * файл, чью структуру он тогда не понял, остаётся без остатков и после того,
- * как разбор её осваивает. Оригинал лежит в журнале — просить 1С прислать
- * заново незачем.
+ * Повторный разбор уже принятой выгрузки. Разбор идёт в момент чтения файла из
+ * папки, поэтому файл, чью структуру он тогда не понял, остаётся без остатков
+ * и после того, как разбор её осваивает. Оригинал лежит в журнале — просить 1С
+ * выгрузить его заново незачем.
  */
 async function handleWarehouse1cUploadParse({
   req,
@@ -11385,28 +11063,15 @@ async function handleWarehouse1cUploadParse({
   }
 
   const report = parsed.value;
-  const saved = await databaseTransaction.run(async () => {
-    const results = [];
-
-    for (const account of report.accounts) {
-      const result = await warehouse1c.saveStockReport({
-        accountCode: account.accountCode,
-        accountLabel: account.accountLabel,
-        reportDate: report.reportDate,
-        fileName: file.fileName,
-        fileChecksum: createHash("sha256").update(file.content).digest("hex"),
-        fileSize: file.content.length,
-        balances: account.balances,
-      });
-
-      results.push({
-        accountCode: account.accountCode,
-        rows: result.rowCount,
-        replaced: result.isReplaced,
-      });
-    }
-
-    return results;
+  const saved = await saveWarehouse1cStockReports({
+    repository: warehouse1c,
+    databaseTransaction,
+    report,
+    file: {
+      fileName: file.fileName,
+      fileChecksum: createHash("sha256").update(file.content).digest("hex"),
+      fileSize: file.content.length,
+    },
   });
   const rows = saved.reduce((total, item) => total + item.rows, 0);
 
@@ -11591,20 +11256,6 @@ async function handleWarehouse1cUploadFile({
   }
 
   sendXlsx(res, file.content, file.fileName);
-}
-
-function isMatchingUploadApiKey(
-  provided: string | string[] | undefined,
-  expected: string,
-) {
-  const value = Array.isArray(provided) ? provided[0] : provided;
-
-  if (typeof value !== "string") return false;
-
-  const left = Buffer.from(value, "utf8");
-  const right = Buffer.from(expected, "utf8");
-
-  return left.length === right.length && timingSafeEqual(left, right);
 }
 
 /**

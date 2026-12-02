@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { config as loadDotenv } from "dotenv";
 import type { AccountNavigationItem } from "../domain/auth.js";
 import { hasInstanceNavigationItem, readInstanceNavigation, type InstanceNavigation } from "../domain/instanceAccess.js";
@@ -32,17 +32,17 @@ export type ServerConfig = {
 };
 
 /**
- * Интеграция с 1С: приёмник отчётов работает по общему ключу, а не по сессии
- * пользователя, потому что отправитель — служба 1С по расписанию. Без ключа в
- * окружении эндпоинт остаётся выключенным.
+ * Интеграция с 1С: служба 1С сама кладёт файлы отчётов в папку на сервере, а
+ * сайт читает их оттуда. `reportsDirectory` — абсолютный путь к этой папке;
+ * без него чтение папки выключено.
  *
  * `readOnlySourceDatabaseUrl` включает режим чтения: тестовая среда показывает
- * остатки из основной базы и сама выгрузки не принимает. Так поток из 1С
- * остаётся один, а зависимость идёт в правильную сторону — тест зависит от
- * production, а не наоборот. В production такой источник запрещён.
+ * остатки из основной базы и сама отчёты не читает. Так поток из 1С остаётся
+ * один, а зависимость идёт в правильную сторону — тест зависит от production,
+ * а не наоборот. В production такой источник запрещён.
  */
 export type Warehouse1cIntegrationConfig = {
-  uploadApiKey?: string;
+  reportsDirectory?: string;
   readOnlySourceDatabaseUrl?: string;
 };
 
@@ -403,19 +403,23 @@ function readRequired(env: NodeJS.ProcessEnv, key: string) {
   return value;
 }
 
-const minWarehouse1cUploadApiKeyLength = 16;
-
 function readWarehouse1cIntegrationConfig(
   env: NodeJS.ProcessEnv,
   appEnv: SmbAppEnv,
 ): Warehouse1cIntegrationConfig {
-  const uploadApiKey = readWarehouse1cUploadApiKey(env.ONEC_UPLOAD_API_KEY);
+  /**
+   * Переменная с ключом прежнего HTTP-приёмника отчётов может остаться в чьём-то
+   * `.env`: сайт её не читает и стартует как обычно.
+   */
+  const reportsDirectory = readWarehouse1cReportsDirectory(
+    env.ONEC_REPORTS_DIR,
+  );
   const readOnlySourceDatabaseUrl = readOptional(
     env.ONEC_READ_ONLY_DATABASE_URL,
   );
 
   if (readOnlySourceDatabaseUrl === undefined) {
-    return uploadApiKey === undefined ? {} : { uploadApiKey };
+    return reportsDirectory === undefined ? {} : { reportsDirectory };
   }
 
   if (appEnv === "production") {
@@ -424,22 +428,23 @@ function readWarehouse1cIntegrationConfig(
     );
   }
 
-  return {
-    ...(uploadApiKey === undefined ? {} : { uploadApiKey }),
-    readOnlySourceDatabaseUrl,
-  };
-}
-
-function readWarehouse1cUploadApiKey(value: string | undefined) {
-  const key = readOptional(value);
-
-  if (key !== undefined && key.length < minWarehouse1cUploadApiKeyLength) {
+  if (reportsDirectory !== undefined) {
     throw new Error(
-      `ONEC_UPLOAD_API_KEY must be at least ${minWarehouse1cUploadApiKeyLength} characters long`,
+      "ONEC_REPORTS_DIR must not be set together with ONEC_READ_ONLY_DATABASE_URL.",
     );
   }
 
-  return key;
+  return { readOnlySourceDatabaseUrl };
+}
+
+function readWarehouse1cReportsDirectory(value: string | undefined) {
+  const directory = readOptional(value);
+
+  if (directory !== undefined && !isAbsolute(directory)) {
+    throw new Error("ONEC_REPORTS_DIR must be an absolute path");
+  }
+
+  return directory;
 }
 
 function readOptional(value: string | undefined) {

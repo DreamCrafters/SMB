@@ -61,6 +61,10 @@ import { readInstanceNotificationTypes } from "./domain/notificationSettings.js"
 import { hasInstanceNavigationItem } from "./domain/instanceAccess.js";
 import { createNavigationOrderRepository } from "./repositories/navigationOrderRepository.js";
 import { createDispatcherSpreadsheetImportService } from "./integrations/dispatcherSpreadsheetImport.js";
+import {
+  createWarehouse1cReportsFolderReader,
+  startWarehouse1cReportsFolderReader,
+} from "./integrations/warehouse1cReportsFolder.js";
 
 const config = readServerConfig();
 const applicationPool = createDatabasePool(config.databaseUrl);
@@ -146,6 +150,20 @@ const initiativeLinksOf = (registryId: keyof typeof assignmentRepositories) => {
   const contour = readInitiativeContourByAssignmentRegistry(registryId);
   return contour === undefined ? undefined : initiativeModules[contour.id]?.initiatives?.assignmentLinks;
 };
+const warehouse1c = warehouse1cReadOnlyPool === undefined
+  ? createWarehouse1cRepository(pool)
+  : createWarehouse1cRepository(warehouse1cReadOnlyPool, { isReadOnly: true });
+const instanceNavigation = config.instance?.navigation;
+// Папку отчётов 1С читает только сайт, который сам хранит остатки, и только если в экземпляре есть раздел «Склад 1С».
+const warehouse1cReportsFolder = config.warehouse1cIntegration.reportsDirectory !== undefined
+  && !warehouse1c.isReadOnly
+  && hasInstanceNavigationItem(instanceNavigation, ["business.warehouse_1c"])
+  ? createWarehouse1cReportsFolderReader({
+      directory: config.warehouse1cIntegration.reportsDirectory,
+      repository: warehouse1c,
+      databaseTransaction: database.transaction,
+    })
+  : undefined;
 const notificationSettings = createNotificationSettingsRepository(pool, readInstanceNotificationTypes(config.instance?.navigation));
 const server = createApiServer({
   config,
@@ -198,9 +216,8 @@ const server = createApiServer({
   collegiumAssignments: createDirectorAssignmentsService({ repository: collegiumAssignmentsRepository, initiativeLinks: initiativeLinksOf("collegium"), transaction: database.transaction, audit: createAuditRepository(pool) }),
   initiativeModules,
   boardAssignments: createBoardAssignmentsRepository(pool),
-  warehouse1c: warehouse1cReadOnlyPool === undefined
-    ? createWarehouse1cRepository(pool)
-    : createWarehouse1cRepository(warehouse1cReadOnlyPool, { isReadOnly: true }),
+  warehouse1c,
+  ...(warehouse1cReportsFolder === undefined ? {} : { warehouse1cReportsFolder }),
   railwayWagons: createRailwayWagonsRepository(pool),
   railwayReference: createRailwayReferenceRepository(pool),
   notificationSettings,
@@ -221,7 +238,6 @@ server.listen(config.port, "0.0.0.0", () => {
 });
 
 // Задача 147: a background process runs only where the instance has the section it serves.
-const instanceNavigation = config.instance?.navigation;
 const reminderStops: Array<() => Promise<void>> = config.directorAssignmentRemindersEnabled
   ? [
       ...(hasInstanceNavigationItem(instanceNavigation, ["business.director_assignments", "business.assignments"]) ? [directorAssignmentsRepository] : []),
@@ -247,6 +263,7 @@ if (config.collegiumRemindersEnabled) {
     })));
   }
 }
+if (warehouse1cReportsFolder !== undefined) reminderStops.push(startWarehouse1cReportsFolderReader(warehouse1cReportsFolder));
 const stopReminders = async () => { await Promise.all(reminderStops.map(stop => stop())); };
 
 async function shutdown() {

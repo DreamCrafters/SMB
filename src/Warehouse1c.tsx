@@ -3,8 +3,10 @@ import { TableHeader, TableCell } from "./TableCell";
 import { useEffect, useRef, useState } from "react";
 import {
   isParsedWarehouse1cUpload,
+  warehouse1cReportsFolderSource,
   warehouse1cReportViews,
   type Warehouse1cAccount,
+  type Warehouse1cReportsFolderStatus,
   type Warehouse1cReportView,
   type Warehouse1cStockReport,
   type Warehouse1cUpload,
@@ -34,7 +36,12 @@ type StockState =
 
 type UploadsState =
   | { status: "loading" }
-  | { status: "ready"; uploads: Warehouse1cUpload[]; isReadOnlySource: boolean }
+  | {
+      status: "ready";
+      uploads: Warehouse1cUpload[];
+      isReadOnlySource: boolean;
+      reportsFolder?: Warehouse1cReportsFolderStatus;
+    }
   | { status: "error"; message: string };
 
 type SheetState =
@@ -46,7 +53,8 @@ type SheetState =
  * Интеграция с 1С, первый этап: просмотр остатков по складу в разрезе
  * номенклатуры. Раздел ничего не заполняет — данные приходят выгрузкой из 1С,
  * поэтому дата и счёт выбираются только из того, что уже загружено, а не
- * задаются произвольно. Второй вид — журнал приёма самих выгрузок.
+ * задаются произвольно. Второй вид — журнал выгрузок, прочитанных из папки
+ * отчётов 1С.
  */
 export function Warehouse1cWorkspace() {
   const [view, setView] = useState<Warehouse1cReportView>(
@@ -252,8 +260,8 @@ function Warehouse1cStockBalancesView() {
           ) : null}
           {state.status === "ready" && state.isReadOnlySource ? (
             <p className="warehouse-1c-source">
-              Данные основной базы: этот сайт показывает остатки и выгрузки
-              из 1С не принимает.
+              Данные основной базы: этот сайт показывает остатки и сам отчёты
+              1С не читает.
             </p>
           ) : null}
         </div>
@@ -277,9 +285,9 @@ function Warehouse1cStockBalancesView() {
 }
 
 /**
- * Журнал приёма: строка на каждую попытку 1С отправить выгрузку, включая
- * отклонённые. Без него отказ не оставлял следа, и «данные не обновились» было
- * неотличимо от «1С ничего не присылала».
+ * Журнал выгрузок: строка на каждый файл, который сайт прочитал из папки
+ * отчётов 1С, включая отклонённые. Без него отказ не оставлял следа, и «данные
+ * не обновились» было неотличимо от «1С ничего не положила в папку».
  */
 function Warehouse1cUploadsView() {
   const [state, setState] = useState<UploadsState>({ status: "loading" });
@@ -312,6 +320,9 @@ function Warehouse1cUploadsView() {
             status: "ready",
             uploads: result.uploads,
             isReadOnlySource: result.isReadOnlySource === true,
+            ...(result.reportsFolder === undefined
+              ? {}
+              : { reportsFolder: result.reportsFolder }),
           }
         : {
             status: "error",
@@ -326,9 +337,9 @@ function Warehouse1cUploadsView() {
   }, [refreshVersion]);
 
   /**
-   * Разбор идёт в момент приёма, поэтому у выгрузки со старой структурой
+   * Разбор идёт в момент чтения файла, поэтому у выгрузки со старой структурой
    * остатков нет и после того, как разбор её осваивает. Оригинал лежит в
-   * журнале — просить 1С прислать заново незачем.
+   * журнале — просить 1С выгрузить его заново незачем.
    */
   async function parseUpload(upload: Warehouse1cUpload) {
     setParseResult("");
@@ -391,13 +402,20 @@ function Warehouse1cUploadsView() {
           <h2>Журнал загрузок</h2>
         </div>
         <p className="warehouse-1c-source">
-          Каждая попытка 1С отправить отчёт, включая отклонённые. Файл
-          сохраняется вместе с записью, поэтому выгрузку можно скачать.
+          Каждый файл, который сайт прочитал из папки отчётов 1С, включая
+          отклонённые. Файл сохраняется вместе с записью, поэтому выгрузку
+          можно скачать.
         </p>
+        {state.status === "ready" && !state.isReadOnlySource &&
+          state.reportsFolder !== undefined ? (
+          <p className="warehouse-1c-source">
+            {describeReportsFolder(state.reportsFolder)}
+          </p>
+        ) : null}
         {state.status === "ready" && state.isReadOnlySource ? (
           <p className="warehouse-1c-source">
-            Данные основной базы: этот сайт показывает журнал и выгрузки из 1С
-            не принимает.
+            Данные основной базы: этот сайт показывает журнал и сам отчёты 1С
+            не читает.
           </p>
         ) : null}
         <button
@@ -638,7 +656,7 @@ function Warehouse1cUploadsTable({
   if (uploads.length === 0) {
     return (
       <p className="laboratory-empty-note">
-        1С ещё ни разу не отправляла выгрузку на этот сайт.
+        В папке отчётов 1С ещё не было ни одного файла.
       </p>
     );
   }
@@ -702,9 +720,11 @@ function Warehouse1cUploadsTable({
                 <span className={readUploadStatus(upload).className}>
                   {readUploadStatus(upload).label}
                 </span>
-                <span className="warehouse-1c-upload-note">
-                  {`код ${upload.statusCode}`}
-                </span>
+                {upload.source === warehouse1cReportsFolderSource ? null : (
+                  <span className="warehouse-1c-upload-note">
+                    {`код ${upload.statusCode}`}
+                  </span>
+                )}
               </TableCell>
               <TableCell>{describeUploadResult(upload)}</TableCell>
             </tr>
@@ -718,7 +738,7 @@ function Warehouse1cUploadsTable({
 /**
  * Принятая выгрузка не обязана быть разобранной: файл с незнакомой структурой
  * сохраняется, но остатки из него не выходят. Разобрать позже предлагается
- * только принятым: отклонённую приёмник отверг, и втягивать из неё остатки
+ * только принятым: отклонённый файл сайт отверг, и втягивать из него остатки
  * задним числом нельзя.
  */
 function readUploadStatus(upload: Warehouse1cUpload) {
@@ -732,6 +752,20 @@ function readUploadStatus(upload: Warehouse1cUpload) {
         label: "Принята, не разобрана",
         className: "warehouse-1c-upload-stored",
       };
+}
+
+/** Состояние чтения папки отчётов; путь к ней клиенту не отдаётся. */
+function describeReportsFolder(status: Warehouse1cReportsFolderStatus) {
+  switch (status.state) {
+    case "ok":
+      return `Папка отчётов проверена ${formatDateTime(status.checkedAt)}. Файлов в папке: ${status.fileCount}.`;
+    case "unavailable":
+      return `Папка отчётов недоступна: сайт не может её прочитать. Проверено ${formatDateTime(status.checkedAt)}.`;
+    case "waiting":
+      return "Папка отчётов ещё не проверялась: первая проверка идёт сразу после запуска сайта.";
+    case "disabled":
+      return "Чтение папки отчётов на этом сайте не настроено.";
+  }
 }
 
 /** У разобранной выгрузки итог — что записано, иначе — причина. */

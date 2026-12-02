@@ -1,5 +1,6 @@
 import type {
   Warehouse1cAccount,
+  Warehouse1cReportsFolderStatus,
   Warehouse1cStockBalance,
   Warehouse1cStockFilters,
   Warehouse1cStockReport,
@@ -94,8 +95,9 @@ export async function requestWarehouse1cStockBalances(
 }
 
 /**
- * Журнал приёма выгрузок: строка на каждую попытку, включая отклонённые.
- * Отдельный запрос от остатков — это разные виды одного раздела.
+ * Журнал выгрузок: строка на каждый файл, который сайт прочитал из папки
+ * отчётов 1С, включая отклонённые. Отдельный запрос от остатков — это разные
+ * виды одного раздела.
  */
 export async function requestWarehouse1cUploads(
   { baseUrl, signal }: RequestOptions = {},
@@ -122,7 +124,17 @@ export async function requestWarehouse1cUploads(
       };
     }
 
-    return { status: "ready", ...payload };
+    return {
+      status: "ready",
+      uploads: payload.uploads,
+      ...(payload.isReadOnlySource === undefined
+        ? {}
+        : { isReadOnlySource: payload.isReadOnlySource }),
+      // Поле появилось позже списка: старый ответ без него остаётся рабочим.
+      ...(isReportsFolderStatus(payload.reportsFolder)
+        ? { reportsFolder: payload.reportsFolder }
+        : {}),
+    };
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
       return { status: "error", message: "Запрос журнала выгрузок отменён." };
@@ -144,9 +156,9 @@ export type Warehouse1cUploadParseResult =
   | { status: "error"; message: string; code?: RemoteServerErrorCode };
 
 /**
- * Повторный разбор сохранённой выгрузки: разбор идёт в момент приёма, поэтому
- * файл, чью структуру он тогда не понял, остаётся без остатков и после того,
- * как разбор её осваивает.
+ * Повторный разбор сохранённой выгрузки: разбор идёт в момент чтения файла,
+ * поэтому файл, чью структуру он тогда не понял, остаётся без остатков и после
+ * того, как разбор её осваивает.
  */
 export async function requestWarehouse1cUploadParse(
   uploadId: string,
@@ -297,6 +309,18 @@ function isUploadsResponse(value: unknown): value is Warehouse1cUploadsResponse 
     value.uploads.every(isUpload) &&
     (value.isReadOnlySource === undefined ||
       typeof value.isReadOnlySource === "boolean");
+}
+
+function isReportsFolderStatus(
+  value: unknown,
+): value is Warehouse1cReportsFolderStatus {
+  if (!isRecord(value)) return false;
+  if (value.state === "disabled" || value.state === "waiting") return true;
+  if (value.state === "unavailable") return typeof value.checkedAt === "string";
+
+  return value.state === "ok" &&
+    typeof value.checkedAt === "string" &&
+    typeof value.fileCount === "number";
 }
 
 function isUpload(value: unknown): value is Warehouse1cUpload {

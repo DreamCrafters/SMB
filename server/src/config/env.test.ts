@@ -10,13 +10,11 @@ const baseEnv: NodeJS.ProcessEnv = {
 test("1C read-only source switches the warehouse tab to reading production", () => {
   const config = readServerConfig({
     ...baseEnv,
-    ONEC_UPLOAD_API_KEY: "0123456789abcdef",
     ONEC_READ_ONLY_DATABASE_URL:
       "mysql://readonly:secret@localhost/smb_production",
   });
 
   assert.deepEqual(config.warehouse1cIntegration, {
-    uploadApiKey: "0123456789abcdef",
     readOnlySourceDatabaseUrl:
       "mysql://readonly:secret@localhost/smb_production",
   });
@@ -35,11 +33,56 @@ test("production must never read 1C balances from another database", () => {
   );
 });
 
-test("1C upload key must be long enough to be worth checking", () => {
-  assert.throws(
-    () => readServerConfig({ ...baseEnv, ONEC_UPLOAD_API_KEY: "short" }),
-    /ONEC_UPLOAD_API_KEY must be at least 16 characters long/u,
+test("1C reports folder is off until its absolute path is configured", () => {
+  assert.deepEqual(readServerConfig(baseEnv).warehouse1cIntegration, {});
+  assert.deepEqual(
+    readServerConfig({ ...baseEnv, ONEC_REPORTS_DIR: "   " })
+      .warehouse1cIntegration,
+    {},
   );
+  assert.deepEqual(
+    readServerConfig({ ...baseEnv, ONEC_REPORTS_DIR: " /srv/1c-reports " })
+      .warehouse1cIntegration,
+    { reportsDirectory: "/srv/1c-reports" },
+  );
+  assert.deepEqual(
+    readServerConfig({
+      ...baseEnv,
+      SMB_APP_ENV: "production",
+      ONEC_REPORTS_DIR: "/srv/1c-reports",
+    }).warehouse1cIntegration,
+    { reportsDirectory: "/srv/1c-reports" },
+  );
+});
+
+test("1C reports folder must be an absolute path", () => {
+  assert.throws(
+    () => readServerConfig({ ...baseEnv, ONEC_REPORTS_DIR: "reports/1c" }),
+    /ONEC_REPORTS_DIR must be an absolute path/u,
+  );
+});
+
+test("a site that reads the production 1C database does not read the folder itself", () => {
+  assert.throws(
+    () =>
+      readServerConfig({
+        ...baseEnv,
+        ONEC_REPORTS_DIR: "/srv/1c-reports",
+        ONEC_READ_ONLY_DATABASE_URL:
+          "mysql://readonly:secret@localhost/smb_production",
+      }),
+    /ONEC_REPORTS_DIR must not be set together with ONEC_READ_ONLY_DATABASE_URL/u,
+  );
+});
+
+test("the retired 1C upload key left in the environment is ignored", () => {
+  const config = readServerConfig({
+    ...baseEnv,
+    ONEC_UPLOAD_API_KEY: "short",
+  });
+
+  assert.deepEqual(config.warehouse1cIntegration, {});
+  assert.equal("uploadApiKey" in config.warehouse1cIntegration, false);
 });
 
 test("production snapshot stays disabled unless explicitly configured", () => {
