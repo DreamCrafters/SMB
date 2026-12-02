@@ -15,7 +15,7 @@ import {
 export const warehouse1cReportsFolderPollMs = 30_000;
 
 /**
- * Файл, изменённый позже этого срока назад, ещё может загружаться по FTP:
+ * Файл, изменённый позже этого срока назад, ещё может загружаться в папку:
  * читать его рано, он дождётся следующего прохода.
  */
 export const warehouse1cReportMinAgeMs = 10_000;
@@ -31,7 +31,7 @@ type FolderRepository = Pick<
 type LogWarning = (message: string, detail?: unknown) => void;
 
 /**
- * Читатель папки, в которую 1С по FTP кладёт файлы отчётов. Папка только
+ * Читатель папки, в которую 1С кладёт файлы отчётов. Папка только
  * читается: файлы не удаляются, не переносятся и не переименовываются. Какой
  * файл уже прочитан, определяет ключ «имя + размер + время изменения»: он
  * хранится в памяти, а после перезапуска проверяется по журналу. Файл,
@@ -106,7 +106,7 @@ export function createWarehouse1cReportsFolderReader({
     const key = readFileKey(file);
 
     if (processed.has(key)) return;
-    // Файл мог ещё загружаться по FTP: дождёмся, пока он «устоится».
+    // Файл мог ещё загружаться: дождёмся, пока он «устоится».
     if (now().getTime() - file.modifiedMs < minAgeMs) return;
 
     const journalKey = {
