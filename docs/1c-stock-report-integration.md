@@ -80,7 +80,7 @@ ONEC_REPORTS_DIR=/абсолютный/путь/к/папке/отчётов
 
 ## Как файлы попадают в папку
 
-Помимо FTP, файл можно прислать запросом: скрипт 1С на Windows-машине берёт
+Файл можно прислать запросом: скрипт 1С на Windows-машине берёт
 файлы из `C:\Reports` и шлёт каждый на сайт. Приёмник **только кладёт файл в
 папку отчётов**; разбор, остатки и запись журнала делает читатель папки в
 течение минуты. Приёмник журнал не пишет и файл не разбирает: иначе файл,
@@ -91,10 +91,12 @@ ONEC_REPORTS_DIR=/абсолютный/путь/к/папке/отчётов
 | PRODUCTION | `https://smb.aonmou.ru/api/upload-report` |
 
 - Метод `POST`, тело `multipart/form-data`: поле `file` (если его нет, берётся
-  первый файл), других полей нет. Подходят оба варианта скрипта: PowerShell 7
-  (`Invoke-RestMethod -Form`) и Windows PowerShell 5.1 (.NET `HttpClient` с
-  `MultipartFormDataContent`: граница в кавычках, параметры
-  `Content-Disposition` без кавычек, имя в `filename*=utf-8''…`).
+  первый файл), других полей нет. Разбор понимает параметры
+  `Content-Disposition` в кавычках и без них и предпочитает имя из
+  `filename*=utf-8''…` обычному `filename`, поэтому подходят и
+  `Invoke-RestMethod -Form` (PowerShell 7), и .NET `HttpClient` (Windows
+  PowerShell 5.1: граница в кавычках, параметры без кавычек), и тело, собранное
+  вручную скриптом для PowerShell 2.0 (см. ниже).
 - Заголовок `Authorization: Basic base64(имя:пароль)`. Имя и пароль задают
   переменные в непубличном `server/.env`:
 
@@ -132,17 +134,45 @@ ONEC_UPLOAD_PASSWORD=<пароль не короче 16 символов>
 `Authorization` и содержимое файлов в лог не попадают. Это единственный маршрут
 проекта без auth-сессии.
 
-Что поменять в скрипте 1С:
+### Скрипт на машине с 1С
 
-```powershell
-$UploadUrl = "https://smb.aonmou.ru/api/upload-report"
-$AuthUser  = "<значение ONEC_UPLOAD_USER>"
-$AuthPass  = "<значение ONEC_UPLOAD_PASSWORD>"
-# и раскомментировать фильтр в выборке файлов: -Filter "*.xlsx"
-```
+На машине с 1С стоит Windows Server 2008 R2 с Windows PowerShell 2.0 и
+.NET Framework 3.5 (CLR 2.0.50727), обновлять их там нельзя. Скрипт
+`send-reports.ps1` хранится у разработчика 1С (в репозитории его нет: в нём
+пароль) и написан под PowerShell 2.0, поэтому работает и в любой более новой
+версии:
 
-Без `-Filter "*.xlsx"` остальные файлы из `C:\Reports` получат `415` и будут
-повторяться на каждом запуске.
+- в скрипте задаются `$UploadUrl = "https://smb.aonmou.ru/api/upload-report"`,
+  `$AuthUser` и `$AuthPass` — значения `ONEC_UPLOAD_USER` и
+  `ONEC_UPLOAD_PASSWORD`; файл сохраняется в UTF-8 с BOM, иначе PowerShell 2.0
+  и 5.1 прочитают русский текст как ANSI;
+- запрос идёт через `System.Net.HttpWebRequest`, тело `multipart/form-data`
+  собирается вручную: граница из GUID,
+  `Content-Disposition: form-data; name="file"; filename="<имя в UTF-8>"`,
+  `Content-Type: application/octet-stream`. В PowerShell 2.0 нет
+  `Invoke-RestMethod`, `HttpClient`, `ConvertTo-Json` и ключа `-File` у
+  `Get-ChildItem`;
+- TLS 1.2 включается числом:
+  `[System.Enum]::ToObject([System.Net.SecurityProtocolType], 3072)`. В .NET 3.5
+  нет имени `Tls12` (запись `[Net.SecurityProtocolType]::Tls12` даёт `NULL`), а
+  приведение `[Net.SecurityProtocolType]3072` PowerShell отвергает как
+  неизвестное значение. Нужна поддержка TLS 1.2 в .NET 3.5.1 (KB3154518 или
+  более позднее накопительное обновление .NET); без неё скрипт пишет в лог
+  `TLS 1.2 недоступен…` или ошибку соединения;
+- сайт на Jino принимает только TLS 1.2 и 1.3 с шифрами ECDHE-ECDSA-AES-GCM;
+  сертификат ECDSA, цепочка на 02.12.2026: Let's Encrypt YE2 → ISRG Root YE →
+  ISRG Root X2 → ISRG Root X1. В Windows Server 2008 R2 эти шифры есть
+  (проверено `openssl s_client` с её набором шифров и кривыми P-256/P-384).
+  Если на машине нет корня ISRG Root X1 и автообновления корней, соединение
+  падает с ошибкой доверия SSL/TLS; корень ставится в «Доверенные корневые
+  центры» компьютера командой `certutil -addstore Root isrgrootx1.der`;
+- отправляются только `*.xlsx` без служебных `~$…`: остальные файлы получали
+  бы `415` на каждом запуске. Отправленный файл переносится в
+  `C:\ReportsService\processed`; файл, имя которого там уже есть, не
+  отправляется;
+- лог `C:\ReportsService\sender.log`: в строке запуска версии PowerShell и
+  .NET, отказ сайта пишется с кодом HTTP и текстом ответа, сетевая ошибка —
+  цепочкой вложенных причин.
 
 ## Иерархическая структура: рубли и количество
 
