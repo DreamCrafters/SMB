@@ -469,7 +469,7 @@ SMB_INSTANCE_NAVIGATION=business.assignments,business.director_assignments,busin
 раздел, которого в перечне пока нет: `business.personnel` («Сотрудники»). Книга
 справочников НМОУ в Google Sheets при таком перечне не читается (никакой раздел её не
 использует); `GOOGLE_SHEETS_REFERENCE_ENABLED=false` выключает её явно при любом
-перечне. Чтение папки отчётов 1С (`ONEC_REPORTS_DIR`) и рассылки НМОУ не подключаются; каналы
+перечне. Чтение папки отчётов 1С и приём отчётов запросом (`ONEC_REPORTS_DIR`, `ONEC_UPLOAD_USER`, `ONEC_UPLOAD_PASSWORD`) и рассылки НМОУ не подключаются; каналы
 Email/MAX включаются отдельно, когда Деметра попросит уведомления.
 
 ### 3. Выкатка, очистка данных НМОУ, корневой аккаунт

@@ -34,7 +34,9 @@ export type ServerConfig = {
 /**
  * Интеграция с 1С: служба 1С сама кладёт файлы отчётов в папку на сервере, а
  * сайт читает их оттуда. `reportsDirectory` — абсолютный путь к этой папке;
- * без него чтение папки выключено.
+ * без него чтение папки выключено. `ONEC_UPLOAD_USER` и `ONEC_UPLOAD_PASSWORD`
+ * включают приёмник `POST /api/upload-report`, который кладёт присланный файл в
+ * эту же папку.
  *
  * `readOnlySourceDatabaseUrl` включает режим чтения: тестовая среда показывает
  * остатки из основной базы и сама отчёты не читает. Так поток из 1С остаётся
@@ -43,6 +45,12 @@ export type ServerConfig = {
  */
 export type Warehouse1cIntegrationConfig = {
   reportsDirectory?: string;
+  /**
+   * Учётные данные Basic Auth, по которым служба 1С может прислать файл запросом.
+   * Приёмник только кладёт файл в `reportsDirectory`: разбор и журнал ведёт
+   * читатель папки, поэтому без папки эти данные не задаются.
+   */
+  upload?: { user: string; password: string };
   readOnlySourceDatabaseUrl?: string;
 };
 
@@ -408,18 +416,22 @@ function readWarehouse1cIntegrationConfig(
   appEnv: SmbAppEnv,
 ): Warehouse1cIntegrationConfig {
   /**
-   * Переменная с ключом прежнего HTTP-приёмника отчётов может остаться в чьём-то
-   * `.env`: сайт её не читает и стартует как обычно.
+   * Переменная с общим ключом прежнего приёмника (до Basic Auth) может остаться в
+   * чьём-то `.env`: сайт её не читает и стартует как обычно.
    */
   const reportsDirectory = readWarehouse1cReportsDirectory(
     env.ONEC_REPORTS_DIR,
   );
+  const upload = readWarehouse1cUploadCredentials(env, reportsDirectory);
   const readOnlySourceDatabaseUrl = readOptional(
     env.ONEC_READ_ONLY_DATABASE_URL,
   );
 
   if (readOnlySourceDatabaseUrl === undefined) {
-    return reportsDirectory === undefined ? {} : { reportsDirectory };
+    return {
+      ...(reportsDirectory === undefined ? {} : { reportsDirectory }),
+      ...(upload === undefined ? {} : { upload }),
+    };
   }
 
   if (appEnv === "production") {
@@ -435,6 +447,45 @@ function readWarehouse1cIntegrationConfig(
   }
 
   return { readOnlySourceDatabaseUrl };
+}
+
+const minWarehouse1cUploadPasswordLength = 16;
+
+function readWarehouse1cUploadCredentials(
+  env: NodeJS.ProcessEnv,
+  reportsDirectory: string | undefined,
+) {
+  const user = readOptional(env.ONEC_UPLOAD_USER);
+  // Пароль не обрезается: сравнивается ровно то, что задано.
+  const password = env.ONEC_UPLOAD_PASSWORD === ""
+    ? undefined
+    : env.ONEC_UPLOAD_PASSWORD;
+
+  if (user === undefined && password === undefined) return undefined;
+
+  if (user === undefined || password === undefined) {
+    throw new Error(
+      "ONEC_UPLOAD_USER and ONEC_UPLOAD_PASSWORD must be set together",
+    );
+  }
+
+  if (user.includes(":")) {
+    throw new Error("ONEC_UPLOAD_USER must not contain a colon");
+  }
+
+  if (password.length < minWarehouse1cUploadPasswordLength) {
+    throw new Error(
+      `ONEC_UPLOAD_PASSWORD must be at least ${minWarehouse1cUploadPasswordLength} characters long`,
+    );
+  }
+
+  if (reportsDirectory === undefined) {
+    throw new Error(
+      "ONEC_UPLOAD_USER and ONEC_UPLOAD_PASSWORD require ONEC_REPORTS_DIR",
+    );
+  }
+
+  return { user, password };
 }
 
 function readWarehouse1cReportsDirectory(value: string | undefined) {

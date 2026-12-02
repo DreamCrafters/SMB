@@ -104,7 +104,16 @@ import type {
   Warehouse1cStockReportImport,
   Warehouse1cUploadRecord,
 } from "../repositories/warehouse1cRepository.js";
-import { buildUnknownStructureWorkbookFile } from "../integrations/warehouse1cReportFixtures.js";
+import {
+  buildStockReportWorkbookFile,
+  buildUnknownStructureWorkbookFile,
+} from "../integrations/warehouse1cReportFixtures.js";
+import { createWarehouse1cReportsFolderReader } from "../integrations/warehouse1cReportsFolder.js";
+import { maxWarehouse1cReportBytes } from "../services/warehouse1cReportImport.js";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { RailwayWagonsRepository } from "../repositories/railwayWagonsRepository.js";
 import type { RailwayReferenceRepository } from "../repositories/railwayReferenceRepository.js";
 import type { RailwayWagonOrder } from "../contracts/railwayWagons.js";
@@ -15031,13 +15040,19 @@ function readIsoTestReportDate(value: string | undefined) {
     : undefined;
 }
 
-test("the retired 1C upload request is no longer served", async () => {
-  const saved: unknown[] = [];
-  const uploadJournal: Warehouse1cUploadRecord[] = [];
+const uploadCredentials = { user: "1c-reports", password: "0123456789abcdef" };
+
+function buildUploadWarehouse(options: { isReadOnly?: boolean } = {}) {
+  const journal: Warehouse1cUploadRecord[] = [];
+  const saved: Warehouse1cStockReportImport[] = [];
   const warehouse1c: Warehouse1cRepository = {
-    isReadOnly: false,
-    async recordUpload(input) { uploadJournal.push(input); },
-    async hasUpload() { return false; },
+    isReadOnly: options.isReadOnly === true,
+    async recordUpload(input) { journal.push(input); },
+    async hasUpload(key) {
+      return journal.some((entry) =>
+        entry.source === key.source && entry.fileName === key.fileName &&
+        entry.fileSize === key.fileSize && entry.sentAt === key.sentAt);
+    },
     async markUploadParsed() {},
     async listUploads() { return []; },
     async readUploadFile() { return undefined; },
@@ -15046,11 +15061,38 @@ test("the retired 1C upload request is no longer served", async () => {
     async readStockReport() { return undefined; },
     async saveStockReport(input) {
       saved.push(input);
-      return { reportId: "report-1", rowCount: 0, isReplaced: false };
+      return { reportId: "report-1", rowCount: input.balances.length, isReplaced: false };
     },
   };
+
+  return { warehouse1c, journal, saved };
+}
+
+/** Поднимает сайт с приёмником отчётов 1С и временной папкой отчётов. */
+async function withUploadServer(
+  options: {
+    isReadOnly?: boolean;
+    configure?: (directory: string) => ServerConfig["warehouse1cIntegration"];
+  },
+  run: (context: {
+    url: string;
+    directory: string;
+    journal: Warehouse1cUploadRecord[];
+    saved: Warehouse1cStockReportImport[];
+    port: number;
+    warehouse1c: Warehouse1cRepository;
+  }) => Promise<void>,
+) {
+  const directory = mkdtempSync(join(tmpdir(), "smb-1c-upload-"));
+  const { warehouse1c, journal, saved } = buildUploadWarehouse(options);
   const server = createApiServer({
-    config,
+    config: {
+      ...config,
+      warehouse1cIntegration: options.configure?.(directory) ?? {
+        reportsDirectory: directory,
+        upload: uploadCredentials,
+      },
+    },
     dispatcherSubmissions,
     referenceDataSource: emptyReferenceDataSource,
     warehouse1c,
@@ -15062,41 +15104,355 @@ test("the retired 1C upload request is no longer served", async () => {
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const address = server.address() as AddressInfo;
-  const baseUrl = `http://127.0.0.1:${address.port}/api/upload-report`;
+  const port = (server.address() as AddressInfo).port;
+  const originalWarn = console.warn;
+  console.warn = () => {};
 
   try {
-    // Отчёты 1С теперь читаются из папки; запрос на старый адрес получает
-    // обычный ответ для неизвестного пути, с ключом и без него.
-    for (const headers of [
-      {} as Record<string, string>,
-      { "x-api-key": "any-key-that-used-to-be-accepted" },
-    ]) {
-      const response = await fetch(baseUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "multipart/form-data; boundary=----smb1cBoundary",
-          ...headers,
-        },
-        body: "------smb1cBoundary--\r\n",
-      });
-      const unknown = await fetch(
-        `http://127.0.0.1:${address.port}/api/no-such-route`,
-        { method: "POST" },
-      );
-
-      assert.equal(response.status, unknown.status);
-      assert.notEqual(response.status, 200);
-      assert.notEqual(response.status, 401);
-      assert.notEqual(response.status, 503);
-    }
-
-    assert.equal(saved.length, 0);
-    assert.equal(uploadJournal.length, 0);
+    await run({
+      url: `http://127.0.0.1:${port}/api/upload-report`,
+      directory,
+      journal,
+      saved,
+      port,
+      warehouse1c,
+    });
   } finally {
+    console.warn = originalWarn;
     server.close();
     await once(server, "close");
+    rmSync(directory, { recursive: true, force: true });
   }
+}
+
+function basicAuth(user = uploadCredentials.user, password = uploadCredentials.password) {
+  return `Basic ${Buffer.from(`${user}:${password}`, "utf8").toString("base64")}`;
+}
+
+/** Тело в стиле PowerShell 7: параметры в кавычках, граница без кавычек. */
+function buildUploadBody(
+  boundary: string,
+  disposition: string,
+  content: Buffer,
+) {
+  return Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: ${disposition}\r\n` +
+        "Content-Type: application/octet-stream\r\n\r\n",
+      "utf8",
+    ),
+    content,
+    Buffer.from(`\r\n--${boundary}--\r\n`, "utf8"),
+  ]);
+}
+
+async function postReport(
+  url: string,
+  body: Buffer | string,
+  headers: Record<string, string> = {},
+) {
+  return fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: basicAuth(),
+      "Content-Type": "multipart/form-data; boundary=----smb1cBoundary",
+      ...headers,
+    },
+    body,
+  });
+}
+
+test("1C upload endpoint refuses other methods, read-only sites and unconfigured sites", async () => {
+  await withUploadServer({}, async ({ url }) => {
+    const response = await fetch(url, { headers: { Authorization: basicAuth() } });
+
+    assert.equal(response.status, 405);
+  });
+  // Режим чтения проверяется до доступа: верные данные ничего не меняют.
+  await withUploadServer(
+    { isReadOnly: true },
+    async ({ url, directory }) => {
+      const response = await postReport(url, "x");
+      const withoutAuth = await postReport(url, "x", { Authorization: "" });
+
+      assert.equal(response.status, 409);
+      assert.equal(withoutAuth.status, 409);
+      assert.deepEqual(readdirSync(directory), []);
+    },
+  );
+  for (const configure of [
+    () => ({}),
+    (directory: string) => ({ reportsDirectory: directory }),
+  ]) {
+    await withUploadServer({ configure }, async ({ url }) => {
+      const response = await postReport(url, "x");
+      const payload = await response.json();
+
+      assert.equal(response.status, 503);
+      assert.equal(
+        isRecord(payload) && isRecord(payload.error) ? payload.error.message : "",
+        "Приём отчётов 1С не настроен.",
+      );
+    });
+  }
+});
+
+test("1C upload endpoint demands Basic Auth with the configured name and password", async () => {
+  await withUploadServer({}, async ({ url, directory }) => {
+    const body = buildUploadBody(
+      "----smb1cBoundary",
+      'form-data; name="file"; filename="report.xlsx"',
+      buildStockReportWorkbookFile(),
+    );
+    const wrong = [
+      "",
+      basicAuth(uploadCredentials.user, "wrong-password-value"),
+      basicAuth("other-user", uploadCredentials.password),
+      basicAuth(uploadCredentials.user, `${uploadCredentials.password}x`),
+      `Bearer ${Buffer.from("1c-reports:0123456789abcdef").toString("base64")}`,
+      "Basic !!!not-base64!!!",
+      `Basic ${Buffer.from("no-colon-here").toString("base64")}`,
+    ];
+
+    for (const authorization of wrong) {
+      const response = await postReport(url, body, { Authorization: authorization });
+
+      assert.equal(response.status, 401, authorization);
+      assert.equal(
+        response.headers.get("www-authenticate"),
+        'Basic realm="1C reports", charset="UTF-8"',
+      );
+    }
+
+    const withoutHeader = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "multipart/form-data; boundary=----smb1cBoundary" },
+      body,
+    });
+
+    assert.equal(withoutHeader.status, 401);
+    assert.deepEqual(readdirSync(directory), []);
+  });
+});
+
+test("1C upload endpoint checks the request before it writes a file", async () => {
+  await withUploadServer({}, async ({ url, directory }) => {
+    const content = buildStockReportWorkbookFile();
+    const send = (disposition: string, file = content) =>
+      postReport(url, buildUploadBody("----smb1cBoundary", disposition, file));
+
+    // Не multipart.
+    const notMultipart = await fetch(url, {
+      method: "POST",
+      headers: { Authorization: basicAuth(), "Content-Type": "application/json" },
+      body: "{}",
+    });
+
+    assert.equal(notMultipart.status, 415);
+
+    // Нет файла: в теле одно текстовое поле.
+    const noFile = await postReport(
+      url,
+      buildUploadBody("----smb1cBoundary", 'form-data; name="note"', Buffer.from("x")),
+    );
+
+    assert.equal(noFile.status, 400);
+
+    for (const fileName of [
+      "../x.xlsx",
+      ".hidden.xlsx",
+      "a\\b.xlsx",
+      "a/b.xlsx",
+      "   ",
+      "bad\u0001name.xlsx",
+      `${"я".repeat(101)}.xlsx`,
+    ]) {
+      const response = await send(`form-data; name="file"; filename="${fileName}"`);
+
+      assert.equal(response.status, 400, JSON.stringify(fileName));
+    }
+
+    const notXlsx = await send('form-data; name="file"; filename="notes.txt"');
+
+    assert.equal(notXlsx.status, 415);
+    assert.deepEqual(readdirSync(directory), []);
+  });
+});
+
+test("1C upload endpoint refuses a body over the size limit without reading it", async () => {
+  await withUploadServer({}, async ({ port, directory }) => {
+    // Предел срабатывает по `Content-Length`, поэтому 20 МБ в память не нужны.
+    const status = await new Promise<number>((resolve, reject) => {
+      const request = httpRequest(
+        {
+          host: "127.0.0.1",
+          port,
+          path: "/api/upload-report",
+          method: "POST",
+          headers: {
+            Authorization: basicAuth(),
+            "Content-Type": "multipart/form-data; boundary=----smb1cBoundary",
+            "Content-Length": String(maxWarehouse1cReportBytes + 1),
+          },
+        },
+        (response) => {
+          resolve(response.statusCode ?? 0);
+          request.destroy();
+        },
+      );
+
+      request.on("error", (error) => {
+        if ((error as NodeJS.ErrnoException).code !== "ECONNRESET") reject(error);
+      });
+      request.write("x");
+    });
+
+    assert.equal(status, 413);
+    assert.deepEqual(readdirSync(directory), []);
+  });
+});
+
+test("1C upload endpoint saves the file byte for byte and overwrites the same name", async () => {
+  await withUploadServer({}, async ({ url, directory, journal, saved }) => {
+    const first = buildStockReportWorkbookFile();
+    const second = buildUnknownStructureWorkbookFile();
+    const send = (content: Buffer) =>
+      postReport(
+        url,
+        buildUploadBody(
+          "----smb1cBoundary",
+          'form-data; name="file"; filename="report.xlsx"',
+          content,
+        ),
+      );
+
+    const response = await send(first);
+    const payload = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(payload, {
+      success: true,
+      saved: true,
+      filename: "report.xlsx",
+      size: first.length,
+      message: "Файл сохранён в папку отчётов. Сайт прочитает его в течение минуты.",
+    });
+    assert.deepEqual(readdirSync(directory), ["report.xlsx"]);
+    assert.ok(readFileSync(join(directory, "report.xlsx")).equals(first));
+
+    // Повторная отправка того же имени заменяет файл, временных файлов не остаётся.
+    assert.equal((await send(second)).status, 200);
+    assert.deepEqual(readdirSync(directory), ["report.xlsx"]);
+    assert.ok(readFileSync(join(directory, "report.xlsx")).equals(second));
+
+    // Приёмник только кладёт файл: ни разбора, ни журнала.
+    assert.equal(journal.length, 0);
+    assert.equal(saved.length, 0);
+  });
+});
+
+test("1C upload endpoint accepts the Windows PowerShell 5.1 request", async () => {
+  await withUploadServer({}, async ({ url, directory }) => {
+    const content = buildStockReportWorkbookFile();
+    // .NET HttpClient: граница в кавычках, параметры без кавычек, `filename*`.
+    const dotNet = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: basicAuth(),
+        "Content-Type": 'multipart/form-data; boundary="0d9f7b4e-5c0f"',
+      },
+      body: buildUploadBody(
+        "0d9f7b4e-5c0f",
+        "form-data; name=file; filename=report.xlsx; filename*=utf-8''report.xlsx",
+        content,
+      ),
+    });
+
+    assert.equal(dotNet.status, 200);
+
+    // Кириллическое имя приходит только через `filename*`.
+    const cyrillic = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: basicAuth(),
+        "Content-Type": 'multipart/form-data; boundary="0d9f7b4e-5c0f"',
+      },
+      body: buildUploadBody(
+        "0d9f7b4e-5c0f",
+        `form-data; name=file; filename*=utf-8''${encodeURIComponent("Остатки декабрь.xlsx")}`,
+        content,
+      ),
+    });
+    const payload = await cyrillic.json();
+
+    assert.equal(cyrillic.status, 200);
+    assert.equal(isRecord(payload) ? payload.filename : undefined, "Остатки декабрь.xlsx");
+    assert.deepEqual(readdirSync(directory).sort(), ["report.xlsx", "Остатки декабрь.xlsx"].sort());
+    assert.ok(readFileSync(join(directory, "Остатки декабрь.xlsx")).equals(content));
+  });
+});
+
+test("1C upload endpoint answers 503 when the reports folder cannot be written", async () => {
+  await withUploadServer(
+    {
+      configure: (directory) => ({
+        reportsDirectory: join(directory, "missing"),
+        upload: uploadCredentials,
+      }),
+    },
+    async ({ url }) => {
+      const response = await postReport(
+        url,
+        buildUploadBody(
+          "----smb1cBoundary",
+          'form-data; name="file"; filename="report.xlsx"',
+          buildStockReportWorkbookFile(),
+        ),
+      );
+      const payload = await response.json();
+
+      assert.equal(response.status, 503);
+      assert.equal(
+        isRecord(payload) && isRecord(payload.error) ? payload.error.message : "",
+        "Папка отчётов недоступна.",
+      );
+    },
+  );
+});
+
+test("a file sent to the endpoint reaches the journal only through the folder reader", async () => {
+  await withUploadServer({}, async ({ url, directory, journal, saved, warehouse1c }) => {
+    const response = await postReport(
+      url,
+      buildUploadBody(
+        "----smb1cBoundary",
+        'form-data; name="file"; filename="report.xlsx"',
+        buildStockReportWorkbookFile(),
+      ),
+    );
+
+    assert.equal(response.status, 200);
+    assert.equal(journal.length, 0);
+
+    const reader = createWarehouse1cReportsFolderReader({
+      directory,
+      repository: warehouse1c,
+      databaseTransaction: { async run(operation) { return operation(); } },
+      // Файл только что записан: читатель ждёт, пока он «устоится».
+      now: () => new Date(Date.now() + 60_000),
+    });
+
+    await reader.run();
+    await reader.run();
+
+    assert.equal(journal.length, 1);
+    assert.equal(journal[0]?.source, "Папка отчётов");
+    assert.equal(journal[0]?.outcome, "accepted");
+    assert.equal(journal[0]?.fileName, "report.xlsx");
+    assert.equal(journal[0]?.reportDate, "2026-08-23");
+    assert.equal(journal[0]?.accounts, "43, 10.01");
+    assert.equal(saved.length, 2);
+  });
 });
 
 test("1C stock balances open only for the warehouse tab capability", async () => {

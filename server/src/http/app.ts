@@ -454,7 +454,21 @@ import {
   readXlsxWorkbook,
   XlsxFormatError,
 } from "../integrations/xlsxWorkbook.js";
-import { saveWarehouse1cStockReports } from "../services/warehouse1cReportImport.js";
+import {
+  maxWarehouse1cReportBytes,
+  saveWarehouse1cStockReports,
+} from "../services/warehouse1cReportImport.js";
+import {
+  isXlsxFileName,
+  matchesUploadCredentials,
+  readBasicCredentials,
+  readUploadFileName,
+  saveUploadedReport,
+} from "../integrations/warehouse1cReportUpload.js";
+import {
+  parseMultipartFormData,
+  readMultipartBoundary,
+} from "./multipartFormData.js";
 import type { Warehouse1cRepository } from "../repositories/warehouse1cRepository.js";
 import {
   buildRailwayWagonTotals,
@@ -572,6 +586,7 @@ const maxBodyBytes = 100_000;
 /** Полный паспорт Коллегии: девять текстов до 4000 символов кириллицей и график. */
 const maxCollegiumPassportBodyBytes = 400_000;
 const maxBoardAssignmentDocumentBytes = 10_000_000;
+const warehouse1cUploadPath = "/api/upload-report";
 const warehouse1cStockBalancesPath = "/api/warehouse-1c/stock-balances";
 const warehouse1cUploadsPath = "/api/warehouse-1c/uploads";
 /** Журнал открывается последними выгрузками: их по одной в день. */
@@ -1698,6 +1713,11 @@ export function createApiServer({
           audit,
           databaseTransaction,
         });
+        return;
+      }
+
+      if (url.pathname === warehouse1cUploadPath) {
+        await handleWarehouse1cUpload({ req, res, config, warehouse1c });
         return;
       }
 
@@ -10804,6 +10824,145 @@ function buildPositionAuditDetails(position: AdminPositionSummary) {
         : position.navigationItems.map(readNavigationItemLabel).join(", "),
     },
   ];
+}
+
+/**
+ * Приёмник отчётов 1С: служба 1С присылает файл запросом, а сайт только кладёт
+ * его в папку отчётов. Разбор, остатки и журнал ведёт читатель папки, поэтому
+ * здесь ни разбора, ни записи журнала. Отправитель — служба, а не человек,
+ * поэтому нет сессии и CSRF-защиты: доступ даёт Basic Auth из
+ * `ONEC_UPLOAD_USER`/`ONEC_UPLOAD_PASSWORD`. Это единственный маршрут проекта без
+ * auth-сессии, и расширять этот режим на другие маршруты нельзя.
+ */
+async function handleWarehouse1cUpload({
+  req,
+  res,
+  config,
+  warehouse1c,
+}: {
+  req: IncomingMessage;
+  res: ServerResponse;
+  config: ServerConfig;
+  warehouse1c: Warehouse1cRepository | undefined;
+}) {
+  const reject = (
+    statusCode: 400 | 405 | 409 | 413 | 415 | 503,
+    code: "access_denied" | "server_error" | "invalid_response",
+    message: string,
+  ) => {
+    // Отказ приёмника — одна строка без пароля, заголовков и содержимого файла.
+    if (statusCode !== 405 && statusCode !== 409) {
+      console.warn("warehouse_1c_upload.rejected", statusCode);
+    }
+    sendJson(res, statusCode, { error: { code, message } });
+  };
+
+  if (req.method !== "POST") {
+    reject(405, "access_denied", "Отчёт 1С принимается только методом POST.");
+    return;
+  }
+
+  // Режим чтения проверяется до доступа: среда, которая всё равно ничего не
+  // запишет, не должна подсказывать, верны ли учётные данные.
+  if (warehouse1c?.isReadOnly === true) {
+    reject(
+      409,
+      "access_denied",
+      "Этот сайт показывает остатки основной базы и выгрузки не принимает.",
+    );
+    return;
+  }
+
+  const directory = config.warehouse1cIntegration.reportsDirectory;
+  const expected = config.warehouse1cIntegration.upload;
+
+  if (directory === undefined || expected === undefined) {
+    reject(503, "server_error", "Приём отчётов 1С не настроен.");
+    return;
+  }
+
+  const provided = readBasicCredentials(req.headers.authorization);
+
+  if (provided === undefined || !matchesUploadCredentials(provided, expected)) {
+    res.writeHead(401, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "www-authenticate": 'Basic realm="1C reports", charset="UTF-8"',
+    });
+    res.end(
+      JSON.stringify({
+        error: { code: "unauthenticated", message: "Неверные имя или пароль." },
+      }),
+    );
+    // Тело отброшено: незаконный отправитель не должен тянуть сайт к чтению.
+    req.resume();
+    return;
+  }
+
+  const boundary = readMultipartBoundary(req.headers["content-type"]);
+
+  if (boundary === undefined) {
+    req.resume();
+    reject(415, "invalid_response", "Отчёт нужно отправлять как multipart/form-data.");
+    return;
+  }
+
+  let body: Buffer;
+
+  try {
+    body = await readBinaryBody(req, maxWarehouse1cReportBytes);
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) {
+      reject(413, "invalid_response", "Файл отчёта больше 20 МБ.");
+      return;
+    }
+    throw error;
+  }
+
+  const form = parseMultipartFormData(body, boundary);
+  const file = form?.files.find((item) => item.fieldName === "file") ??
+    form?.files[0];
+
+  if (file === undefined) {
+    reject(400, "invalid_response", "Файл не передан.");
+    return;
+  }
+
+  const fileName = readUploadFileName(file.fileName);
+
+  if (fileName === undefined) {
+    reject(400, "invalid_response", "Недопустимое имя файла.");
+    return;
+  }
+
+  if (!isXlsxFileName(fileName)) {
+    reject(415, "invalid_response", "Отчёт принимается только в формате .xlsx.");
+    return;
+  }
+
+  try {
+    await saveUploadedReport({ directory, fileName, content: file.content });
+  } catch (error) {
+    console.warn(
+      "warehouse_1c_upload.save_failed",
+      typeof error === "object" && error !== null && "code" in error
+        ? String((error as { code: unknown }).code)
+        : "unknown",
+    );
+    sendJson(res, 503, {
+      error: { code: "server_error", message: "Папка отчётов недоступна." },
+    });
+    return;
+  }
+
+  sendJson(res, 200, {
+    success: true,
+    saved: true,
+    filename: fileName,
+    size: file.content.length,
+    message:
+      "Файл сохранён в папку отчётов. Сайт прочитает его в течение минуты.",
+  });
 }
 
 async function handleWarehouse1cStockBalances({

@@ -75,6 +75,75 @@ test("a site that reads the production 1C database does not read the folder itse
   );
 });
 
+test("1C upload credentials come as a pair, strong enough, and only with a reports folder", () => {
+  const upload = {
+    ONEC_REPORTS_DIR: "/srv/1c-reports",
+    ONEC_UPLOAD_USER: "1c-reports",
+    ONEC_UPLOAD_PASSWORD: "0123456789abcdef",
+  };
+
+  assert.deepEqual(
+    readServerConfig({ ...baseEnv, ...upload }).warehouse1cIntegration,
+    {
+      reportsDirectory: "/srv/1c-reports",
+      upload: { user: "1c-reports", password: "0123456789abcdef" },
+    },
+  );
+  // Пустые значения — то же, что «не задано».
+  assert.deepEqual(
+    readServerConfig({
+      ...baseEnv,
+      ONEC_UPLOAD_USER: " ",
+      ONEC_UPLOAD_PASSWORD: "",
+    }).warehouse1cIntegration,
+    {},
+  );
+
+  for (const missing of ["ONEC_UPLOAD_USER", "ONEC_UPLOAD_PASSWORD"] as const) {
+    const env = { ...baseEnv, ...upload };
+
+    delete env[missing];
+    assert.throws(
+      () => readServerConfig(env),
+      /ONEC_UPLOAD_USER and ONEC_UPLOAD_PASSWORD must be set together/u,
+    );
+  }
+
+  assert.throws(
+    () =>
+      readServerConfig({ ...baseEnv, ...upload, ONEC_UPLOAD_PASSWORD: "short" }),
+    /ONEC_UPLOAD_PASSWORD must be at least 16 characters long/u,
+  );
+  assert.throws(
+    () =>
+      readServerConfig({ ...baseEnv, ...upload, ONEC_UPLOAD_USER: "a:b" }),
+    /ONEC_UPLOAD_USER must not contain a colon/u,
+  );
+  assert.throws(
+    () =>
+      readServerConfig({
+        ...baseEnv,
+        ONEC_UPLOAD_USER: "1c-reports",
+        ONEC_UPLOAD_PASSWORD: "0123456789abcdef",
+      }),
+    /ONEC_UPLOAD_USER and ONEC_UPLOAD_PASSWORD require ONEC_REPORTS_DIR/u,
+  );
+});
+
+test("a site that reads the production 1C database cannot take uploads either", () => {
+  assert.throws(
+    () =>
+      readServerConfig({
+        ...baseEnv,
+        ONEC_UPLOAD_USER: "1c-reports",
+        ONEC_UPLOAD_PASSWORD: "0123456789abcdef",
+        ONEC_READ_ONLY_DATABASE_URL:
+          "mysql://readonly:secret@localhost/smb_production",
+      }),
+    /require ONEC_REPORTS_DIR/u,
+  );
+});
+
 test("the retired 1C upload key left in the environment is ignored", () => {
   const config = readServerConfig({
     ...baseEnv,
@@ -83,6 +152,7 @@ test("the retired 1C upload key left in the environment is ignored", () => {
 
   assert.deepEqual(config.warehouse1cIntegration, {});
   assert.equal("uploadApiKey" in config.warehouse1cIntegration, false);
+  assert.equal("upload" in config.warehouse1cIntegration, false);
 });
 
 test("production snapshot stays disabled unless explicitly configured", () => {

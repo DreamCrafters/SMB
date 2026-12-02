@@ -136,7 +136,7 @@ test("the API of absent modules does not exist in the instance, even for an admi
     assert.equal(isInstanceApiPath(foundation, path), true, path);
   }
   for (const path of ["/api/laboratory/results", "/api/refractory-wagons", "/api/refractory-reports/x", "/api/dispatcher/submissions", "/api/business/overview",
-    "/api/railway-wagons", "/api/railway-reference/stations", "/api/warehouse-1c/balances", "/api/production-plans", "/api/production-brands",
+    "/api/railway-wagons", "/api/railway-reference/stations", "/api/warehouse-1c/balances", "/api/upload-report", "/api/production-plans", "/api/production-brands",
     "/api/collegium-initiatives", "/api/collegium-meetings", "/api/personnel", "/api/admin/database/imports/dispatcher/preview", "/api/some-future-module"]) {
     assert.equal(isInstanceApiPath(foundation, path), false, path);
     assert.equal(isInstanceApiPath(undefined, path), true, path);
