@@ -87,11 +87,16 @@ const summaryFallback = "Запись без краткого описания";
  */
 export type DispatcherSubmissionValidationOptions = {
   requireValues?: boolean;
+  /**
+   * Варианты полей, которые живут в БД, а не в определении формы: сейчас это
+   * оборудование дневного отчёта. Без них такое поле не примет ни одного значения.
+   */
+  fieldOptions?: Readonly<Record<string, readonly string[]>>;
 };
 
 export function validateDispatcherSubmissionDraft(
   input: unknown,
-  { requireValues = true }: DispatcherSubmissionValidationOptions = {},
+  { requireValues = true, fieldOptions }: DispatcherSubmissionValidationOptions = {},
 ): ValidationResult {
   if (!isRecord(input) || Array.isArray(input)) {
     return {
@@ -102,8 +107,12 @@ export function validateDispatcherSubmissionDraft(
 
   const errors: string[] = [];
   const formId = readFormId(input.formId, errors);
-  const form =
+  const definition =
     formId === undefined ? undefined : getDispatcherFormDefinition(formId);
+  const form =
+    definition === undefined || fieldOptions === undefined
+      ? definition
+      : withFieldOptions(definition, fieldOptions);
 
   if (formId !== undefined && form === undefined) {
     errors.push("formId must be an active dispatcher form id.");
@@ -133,6 +142,19 @@ export function validateDispatcherSubmissionDraft(
       draft,
       summary: buildDispatcherSubmissionSummary(form, payload),
     },
+  };
+}
+
+function withFieldOptions(
+  form: DispatcherFormDefinition,
+  fieldOptions: Readonly<Record<string, readonly string[]>>,
+): DispatcherFormDefinition {
+  return {
+    ...form,
+    fields: form.fields.map((field) => {
+      const options = Object.hasOwn(fieldOptions, field.name) ? fieldOptions[field.name] : undefined;
+      return options === undefined ? field : { ...field, options };
+    }),
   };
 }
 

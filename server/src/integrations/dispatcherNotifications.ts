@@ -237,6 +237,20 @@ export function buildDispatcherNotificationText(
   ].join("\n"));
 }
 
+/**
+ * Рассылка отчёта идёт в порядке списка оборудования экземпляра; позиции, которых
+ * в списке нет, — в конце, в прежнем порядке.
+ */
+export function sortEquipmentSubmissionsByList(
+  submissions: readonly DispatcherSubmission[],
+  equipmentNames: readonly string[],
+) {
+  const order = new Map(equipmentNames.map((name, index) => [name, index] as const));
+  const position = (submission: DispatcherSubmission) =>
+    order.get(submission.payload.equipment?.trim() ?? "") ?? Number.MAX_SAFE_INTEGER;
+  return [...submissions].sort((left, right) => position(left) - position(right));
+}
+
 export function buildEquipmentReportNotificationText(
   submissions: readonly DispatcherSubmission[],
   status: EquipmentReportNotificationStatus,
@@ -252,9 +266,8 @@ export function buildEquipmentReportNotificationText(
       reportDate.length === 0 ? "" : ` за ${reportDate}`
     }`,
     "",
+    // Порядок задаёт вызывающий код: он знает список оборудования экземпляра.
     ...submissions
-      .slice()
-      .sort(compareEquipmentSubmissions)
       .flatMap((submission, index) => [
         ...buildEquipmentReportLines(submission, index + 1),
         ...(index === submissions.length - 1 ? [] : [""]),
@@ -333,26 +346,6 @@ function buildIncidentClosureNotificationText(submission: DispatcherSubmission) 
     ...buildOptionalPayloadLine(submission, "closureDateTime", "Закрыт"),
     ...buildOptionalPayloadLine(submission, "approvedBy", "Утвердил"),
   ].join("\n");
-}
-
-function compareEquipmentSubmissions(
-  left: DispatcherSubmission,
-  right: DispatcherSubmission,
-) {
-  const equipmentOptions =
-    getDispatcherFormDefinition("equipment")?.fields.find(
-      (field) => field.name === "equipment",
-    )?.options ?? [];
-  const readOrder = (submission: DispatcherSubmission) => {
-    const index = equipmentOptions.indexOf(readEquipmentName(submission));
-
-    return index === -1 ? Number.MAX_SAFE_INTEGER : index;
-  };
-  const orderDifference = readOrder(left) - readOrder(right);
-
-  return orderDifference === 0
-    ? readEquipmentName(left).localeCompare(readEquipmentName(right), "ru")
-    : orderDifference;
 }
 
 function buildEquipmentReportLines(

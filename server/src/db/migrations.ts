@@ -5324,6 +5324,48 @@ const migrations: Migration[] = [
           );`,
     ],
   },
+  {
+    /**
+     * Оборудование дневного диспетчерского отчёта переезжает из кода в БД, чтобы
+     * держатели раздела «Учётные записи» пополняли и сокращали список на сайте.
+     * Убранная позиция остаётся строкой с `removed_at`: повторное добавление
+     * возвращает её, а сохранённые отчёты хранят название снимком. Самих позиций
+     * миграция не вносит — список у каждой организации свой; начальный список
+     * НМОУ загружает шаг выкатки `dispatcher:equipment-import`.
+     */
+    id: "108_dispatcher_equipment",
+    statements: [
+      `create table if not exists dispatcher_equipment (
+        id char(36) not null primary key,
+        name varchar(120) not null,
+        name_key varchar(120) not null,
+        sort_order int unsigned not null,
+        added_by_user_id varchar(120) not null,
+        added_by_display_name varchar(255) not null,
+        added_at timestamp(3) not null default current_timestamp(3),
+        removed_by_user_id varchar(120) null,
+        removed_at timestamp(3) null,
+        unique key uniq_dispatcher_equipment_name (name_key),
+        key idx_dispatcher_equipment_order (removed_at, sort_order)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      addPositionJsonValue(
+        "capabilities",
+        "platform.manage_dispatcher_equipment",
+        "json_contains(navigation_items, json_quote('admin.accounts'))",
+      ),
+      `update account_accesses accesses
+        set capabilities = json_array_append(capabilities, '$', 'platform.manage_dispatcher_equipment')
+        where not json_contains(accesses.capabilities, json_quote('platform.manage_dispatcher_equipment'))
+          and exists (
+            select 1 from account_positions positions
+            where json_contains(
+                coalesce(accesses.position_codes, json_array(accesses.position_code)),
+                json_quote(positions.id)
+              )
+              and json_contains(positions.capabilities, json_quote('platform.manage_dispatcher_equipment'))
+          );`,
+    ],
+  },
 ];
 
 function removePositionJsonValue(

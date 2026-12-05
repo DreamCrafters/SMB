@@ -188,7 +188,7 @@ deploy_environment() {
   local root_dir="$4"
   local app_dir="$5"
   local public_dir="$6"
-  # NMOU data steps (the wagon fleet ledger) belong only to NMOU deployments.
+  # NMOU data steps (the wagon fleet ledger, the first equipment list) belong only to NMOU deployments.
   local nmou_data="$7"
   local server_env="$app_dir/server/.env"
 
@@ -210,8 +210,10 @@ deploy_environment() {
   if [[ "$nmou_data" == "true" ]]; then
     # Ведомость учёта вагонов НМОУ: уже применённая в этой БД пропускается целиком.
     SMB_SERVER_ENV_FILE="$app_dir/server/.env" npm --workspace server run wagons:import -- --apply
+    # Первый список оборудования дневного отчёта НМОУ: экземпляр, где список уже был, пропускается.
+    SMB_SERVER_ENV_FILE="$app_dir/server/.env" npm --workspace server run dispatcher:equipment-import -- --apply
   else
-    log "$label" "Skipping the NMOU wagon fleet ledger: $domain serves another organization."
+    log "$label" "Skipping the NMOU wagon fleet ledger and equipment list: $domain serves another organization."
   fi
   if [[ "$TESTS_BUILT_BACKEND" == "true" ]]; then
     log "build" "Using backend build produced by the successful tests in $label."

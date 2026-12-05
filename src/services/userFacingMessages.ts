@@ -55,6 +55,15 @@ const technicalMessagePatterns: readonly RegExp[] = [
   /MariaDB|MySQL/i,
 ];
 
+/**
+ * Отказ дневного отчёта, потому что состав оборудования в открытой анкете уже не
+ * совпадает со списком на сервере: позицию добавили или убрали, пока страница
+ * была открыта. Анкету тогда нужно перечитать, а не просить «внести все позиции».
+ */
+export function isDispatcherEquipmentListChanged(message: string) {
+  return /equipment report must include all equipment|\bequipment must be one of the supported options/i.test(message);
+}
+
 export function readShortUserMessage(message: string, fallback: string) {
   const normalizedMessage = message.trim().replace(/\s+/g, " ");
 

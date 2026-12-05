@@ -1,6 +1,12 @@
 import { TableLayoutConflictError, type TableLayoutsRepository } from "../repositories/tableLayoutsRepository.js";
 import { IncidentLocationAlreadyExistsError, type IncidentLocationsRepository } from "../repositories/incidentLocationsRepository.js";
 import type { SiteIncidentLocation } from "../domain/incidentLocations.js";
+import {
+  DispatcherEquipmentAlreadyExistsError,
+  DispatcherEquipmentPlacementError,
+  type DispatcherEquipmentRepository,
+} from "../repositories/dispatcherEquipmentRepository.js";
+import { dispatcherEquipmentKey, type DispatcherEquipmentItem } from "../contracts/dispatcherEquipment.js";
 import type { TableLayout } from "../contracts/tableLayouts.js";
 import { once } from "node:events";
 import assert from "node:assert/strict";
@@ -97,7 +103,6 @@ import type {
   NavigationSettings,
 } from "../repositories/navigationOrderRepository.js";
 import { defaultNavigationOrder } from "../domain/navigationOrder.js";
-import { getDispatcherFormDefinition } from "../domain/dispatcherForms.js";
 import type { RefractoryCoshPayload } from "../domain/refractoryReport.js";
 import type {
   Warehouse1cRepository,
@@ -412,10 +417,55 @@ const emptyRefractoryReports: RefractoryReportsRepository = {
   async review() { throw new Error("not used"); },
 };
 
-const equipmentOptions =
-  getDispatcherFormDefinition("equipment")?.fields.find(
-    (field) => field.name === "equipment",
-  )?.options ?? [];
+/** Оборудование тестового экземпляра: в коде списка нет, его отдаёт хранилище. */
+const equipmentOptions = [
+  "Пресс №1", "Пресс №2", "Пресс №3", "Пресс №4", "Пресс №5", "Пресс №6",
+  "Бегуны №1", "Бегуны №2", "Бегуны №3", "Бегуны №4", "Бегуны №5", "Бегуны №6",
+  "Дезинтегратор №2", "Сушильный №2", "Шаровая №1", "Шаровая №2",
+];
+
+/** In-memory list with the repository's placement and duplicate rules. */
+function createTestDispatcherEquipment(
+  names: readonly string[] = equipmentOptions,
+  onChange: () => void = () => {},
+): DispatcherEquipmentRepository & {
+  items: () => DispatcherEquipmentItem[];
+  restore: (snapshot: DispatcherEquipmentItem[]) => void;
+} {
+  let items: DispatcherEquipmentItem[] = names.map((name, index) => ({
+    id: `equipment-${index + 1}`,
+    name,
+    addedByDisplayName: "Перенос списка оборудования",
+    addedAt: "2026-12-05T08:00:00.000Z",
+  }));
+  let nextId = items.length + 1;
+  return {
+    items: () => items,
+    restore: (snapshot) => { items = snapshot; },
+    async list() { return items; },
+    async add({ name, afterId, actor }) {
+      onChange();
+      if (items.some((item) => dispatcherEquipmentKey(item.name) === dispatcherEquipmentKey(name))) {
+        throw new DispatcherEquipmentAlreadyExistsError();
+      }
+      const position = afterId === undefined
+        ? items.length
+        : afterId === null ? 0 : items.findIndex((item) => item.id === afterId) + 1;
+      if (position === 0 && typeof afterId === "string") throw new DispatcherEquipmentPlacementError();
+      const added = { id: `equipment-${nextId++}`, name, addedByDisplayName: actor.displayName, addedAt: "2026-12-05T09:00:00.000Z" };
+      items = [...items.slice(0, position), added, ...items.slice(position)];
+      return added;
+    },
+    async remove({ id }) {
+      onChange();
+      const found = items.find((item) => item.id === id);
+      items = items.filter((item) => item.id !== id);
+      return found;
+    },
+    async hasAnyRows() { return true; },
+    async importInitial() { return { imported: 0 }; },
+  };
+}
 
 function buildCompleteEquipmentReport(
   overrides: Record<string, Record<string, string>> = {},
@@ -14814,6 +14864,7 @@ async function withApiServer(
   const server = createApiServer({
     config: serverConfig,
     dispatcherSubmissions: repository,
+    dispatcherEquipment: createTestDispatcherEquipment(),
     adminDatabase: adminDatabaseRepository,
     accounts: accountsRepository,
     authService,
@@ -16761,6 +16812,132 @@ test("incident places: the «Учётные записи» right adds and remove
     assert.deepEqual(await removed.json(), { locations: [{ source: "google_sheets", name: "Цех №1" }] });
     assert.deepEqual(actions, ["admin.incident_location_create:place-1", "admin.incident_location_delete:place-1"]);
     assert.deepEqual(await locationOptions(), ["select", ["Цех №1"]]);
+  } finally { server.close(); await once(server, "close"); }
+});
+
+test("dispatcher equipment: the «Учётные записи» right adds, places and removes equipment with audit; forms and daily reports follow the stored list", async () => {
+  let inTransaction = false;
+  let auditFails = false;
+  const actions: string[] = [];
+  const equipment = createTestDispatcherEquipment(["Пресс №1", "Пресс №2", "Шаровая №1"], () => {
+    assert.equal(inTransaction, true);
+  });
+  const created: DispatcherSubmission[] = [];
+  const submissions: DispatcherSubmissionsRepository = {
+    ...dispatcherSubmissions,
+    async create(item) {
+      const submission: DispatcherSubmission = {
+        id: `submission-${created.length + 1}`,
+        formId: item.draft.formId,
+        formTitle: "Оборудование",
+        payload: item.draft.payload,
+        summary: item.summary,
+        status: "received",
+        submittedByAccountId: "dispatcher",
+        submittedAt: "2026-12-05T10:00:00.000Z",
+        receivedAt: "2026-12-05T10:00:00.000Z",
+      };
+      created.push(submission);
+      return submission;
+    },
+    async listLatest() { return []; },
+  };
+  const server = createApiServer({
+    config, dispatcherSubmissions: submissions, referenceDataSource: emptyReferenceDataSource,
+    productionBrands: passthroughProductionBrands, dispatcherEquipment: equipment,
+    audit: {
+      async record(event) {
+        if (!event.action.startsWith("admin.dispatcher_equipment")) return;
+        assert.equal(inTransaction, true);
+        if (auditFails) throw new Error("audit unavailable");
+        actions.push(`${event.action}:${event.targetId}`);
+      },
+      async listReport() { throw new Error("unused"); },
+    },
+    databaseTransaction: {
+      async run(operation) {
+        const before = equipment.items();
+        inTransaction = true;
+        try { return await operation(); }
+        // The in-memory list has no real transaction: a failed operation is rolled back here.
+        catch (error) { equipment.restore(before); throw error; }
+        finally { inTransaction = false; }
+      },
+    },
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const names = async (headers: Record<string, string>) =>
+    ((await (await fetch(`${baseUrl}/api/dispatcher/equipment`, { headers })).json()) as { equipment: DispatcherEquipmentItem[] })
+      .equipment.map((item) => item.name);
+  const formOptions = async () => {
+    const { forms } = await (await fetch(`${baseUrl}/api/dispatcher/forms`)).json() as { forms: Array<{ id: string; fields: Array<{ name: string; options?: string[] }> }> };
+    return forms.find((form) => form.id === "equipment")?.fields.find((field) => field.name === "equipment")?.options;
+  };
+  try {
+    const url = `${baseUrl}/api/dispatcher/equipment`;
+    assert.equal((await fetch(url)).status, 401);
+    const dispatcher = { "Content-Type": "application/json", "X-SMB-Dev-Session": await createDevSession(baseUrl, "dispatcher") };
+    assert.equal((await fetch(url, { headers: dispatcher })).status, 403);
+    assert.equal((await fetch(url, { method: "POST", headers: dispatcher, body: JSON.stringify({ name: "Пресс №3" }) })).status, 403);
+    const admin = { "Content-Type": "application/json", "X-SMB-Dev-Session": await createDevSession(baseUrl, "admin") };
+    assert.equal((await fetch(url, { method: "PUT", headers: admin })).status, 405);
+    assert.deepEqual(await names(admin), ["Пресс №1", "Пресс №2", "Шаровая №1"]);
+
+    const add = (body: unknown) => fetch(url, { method: "POST", headers: admin, body: JSON.stringify(body) });
+    for (const body of [{}, { name: "   " }, { name: 12 }, { name: "п".repeat(121) }, { name: "Пресс №3", afterId: "" }, { name: "Пресс №3", afterId: 5 }]) {
+      assert.equal((await add(body)).status, 400, JSON.stringify(body));
+    }
+    assert.equal((await add({ name: " пресс   №2 " })).status, 409);
+    assert.equal((await add({ name: "Пресс №3", afterId: "equipment-404" })).status, 409);
+    const afterPress = await add({ name: "  Пресс   №3 ", afterId: "equipment-2" });
+    assert.equal(afterPress.status, 201);
+    assert.deepEqual(
+      ((await afterPress.json()) as { equipment: DispatcherEquipmentItem[] }).equipment.map((item) => item.name),
+      ["Пресс №1", "Пресс №2", "Пресс №3", "Шаровая №1"],
+    );
+    assert.equal((await add({ name: "Шаровая №2" })).status, 201);
+    assert.equal((await add({ name: "Бегуны №1", afterId: null })).status, 201);
+    assert.deepEqual(await names(admin), ["Бегуны №1", "Пресс №1", "Пресс №2", "Пресс №3", "Шаровая №1", "Шаровая №2"]);
+    assert.deepEqual(actions, [
+      "admin.dispatcher_equipment_create:equipment-4",
+      "admin.dispatcher_equipment_create:equipment-5",
+      "admin.dispatcher_equipment_create:equipment-6",
+    ]);
+    assert.deepEqual(await formOptions(), ["Бегуны №1", "Пресс №1", "Пресс №2", "Пресс №3", "Шаровая №1", "Шаровая №2"]);
+
+    // The daily report must contain exactly the stored list.
+    const report = (list: readonly string[]) => fetch(`${baseUrl}/api/dispatcher/equipment-report`, {
+      method: "POST",
+      headers: dispatcher,
+      body: JSON.stringify({ items: list.map((name) => ({ reportDate: "2026-12-05", equipment: name, productionTons: "3" })) }),
+    });
+    const incomplete = await report(["Бегуны №1", "Пресс №1", "Пресс №2", "Шаровая №1", "Шаровая №2"]);
+    assert.equal(incomplete.status, 400);
+    assert.match(((await incomplete.json()) as { error: { message: string } }).error.message, /Missing: Пресс №3/u);
+    const unknown = await report(["Бегуны №1", "Пресс №1", "Пресс №2", "Пресс №3", "Шаровая №1", "Шаровая №2", "Пресс №9"]);
+    assert.equal(unknown.status, 400);
+    assert.equal(created.length, 0);
+    assert.equal((await report(["Шаровая №2", "Пресс №3", "Бегуны №1", "Пресс №1", "Пресс №2", "Шаровая №1"])).status, 201);
+    assert.equal(created.length, 6);
+
+    assert.equal((await fetch(`${url}/equipment-404`, { method: "DELETE", headers: admin })).status, 404);
+    assert.equal((await fetch(`${url}/equipment-4`, { method: "GET", headers: admin })).status, 405);
+    assert.equal((await fetch(`${url}/equipment-4`, { method: "DELETE", headers: dispatcher })).status, 403);
+    auditFails = true;
+    assert.equal((await fetch(`${url}/equipment-4`, { method: "DELETE", headers: admin })).status, 500);
+    assert.equal((await names(admin)).includes("Пресс №3"), true);
+    auditFails = false;
+    const removed = await fetch(`${url}/equipment-4`, { method: "DELETE", headers: admin });
+    assert.equal(removed.status, 200);
+    assert.deepEqual(
+      ((await removed.json()) as { equipment: DispatcherEquipmentItem[] }).equipment.map((item) => item.name),
+      ["Бегуны №1", "Пресс №1", "Пресс №2", "Шаровая №1", "Шаровая №2"],
+    );
+    assert.equal((await fetch(`${url}/equipment-4`, { method: "DELETE", headers: admin })).status, 404);
+    assert.deepEqual(actions.slice(-1), ["admin.dispatcher_equipment_delete:equipment-4"]);
+    // A removed item is no longer required in the daily report.
+    assert.equal((await report(["Бегуны №1", "Пресс №1", "Пресс №2", "Шаровая №1", "Шаровая №2"])).status, 201);
   } finally { server.close(); await once(server, "close"); }
 });
 

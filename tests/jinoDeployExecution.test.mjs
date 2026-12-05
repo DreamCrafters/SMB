@@ -82,6 +82,9 @@ test("dual deploy tests identical code once but validates, migrates and builds b
     const importIndex = args.indexOf("--workspace server run wagons:import -- --apply");
     assert.ok(importIndex > args.indexOf("--workspace server run db:migrate"), `${mode}: wagon fleet import after migrations`);
     assert.ok(importIndex < args.indexOf(`run build:web:${mode}`), `${mode}: wagon fleet import before publishing`);
+    const equipmentIndex = args.indexOf("--workspace server run dispatcher:equipment-import -- --apply");
+    assert.ok(equipmentIndex > args.indexOf("--workspace server run db:migrate"), `${mode}: equipment list after migrations`);
+    assert.ok(equipmentIndex < args.indexOf(`run build:web:${mode}`), `${mode}: equipment list before publishing`);
   }
   assert.deepEqual(result.calls.filter((c) => c.args === "--workspace server run build").map((c) => c.mode), ["production"]);
   for (const mode of ["test", "production"]) {
@@ -143,8 +146,9 @@ test("demetra deploys another organization in production mode without NMOU data 
     assert.ok(args.includes(step), step);
   }
   assert.equal(result.calls.some((c) => c.args.includes("wagons:import")), false);
+  assert.equal(result.calls.some((c) => c.args.includes("dispatcher:equipment-import")), false);
   assert.equal(result.calls.some((c) => c.mode === "test" || c.mode === "production"), false);
-  assert.match(result.stdout, /Skipping the NMOU wagon fleet ledger/u);
+  assert.match(result.stdout, /Skipping the NMOU wagon fleet ledger and equipment list/u);
   assert.match(readFileSync(path.join(result.root, "demetra", ".smb-deploy-state"), "utf8"), /environment=production/u);
   assert.equal(readFileSync(path.join(result.root, "demetra", "public_html", ".htaccess"), "utf8"), "fixture");
 });

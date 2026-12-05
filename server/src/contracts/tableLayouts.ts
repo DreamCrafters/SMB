@@ -120,6 +120,12 @@ export function getTableColumnWidth(tableId: TableId, columnId: string) {
     return widths[columnId] ?? tableLayoutLimits.defaultWidth;
   }
   if (tableId === "warehouse.stock") return columnId === "warehouse" || columnId === "nomenclature" ? 180 : 140;
+  if (tableId === "dashboard.brands") {
+    // Числовые колонки узкие, чтобы обе разницы — за месяц и с начала года — помещались
+    // в окно 1280 px рядом с левым меню без прокрутки.
+    const widths: Record<string, number> = { date: 110, brand: 190, dayPlan: 95, dayFact: 95, monthPlan: 130, monthFact: 105, deviation: 100, yearDeviation: 125 };
+    return widths[columnId] ?? tableLayoutLimits.defaultWidth;
+  }
   if (tableId === "refractory.catalog") {
     const widths: Record<string, number> = { number: 110, onBoardDate: 130, capitalRepairPeriod: 130, load: 140, firingCount: 130, state: 200 };
     return widths[columnId] ?? tableLayoutLimits.defaultWidth;

@@ -252,7 +252,10 @@ import {
   type BusinessOverviewResult,
 } from "./services/businessOverview";
 import type { AssignmentOverviewSummary } from "./contracts/businessOverview";
-import { readShortUserMessage } from "./services/userFacingMessages";
+import {
+  isDispatcherEquipmentListChanged,
+  readShortUserMessage,
+} from "./services/userFacingMessages";
 import {
   requestProductionDailyPlan,
   requestProductionPlan,
@@ -326,6 +329,9 @@ const AdminNotificationSettingsWorkspace = lazy(() =>
 );
 const IncidentLocationsWorkspace = lazy(() =>
   import("./IncidentLocations").then((module) => ({ default: module.IncidentLocationsWorkspace })),
+);
+const DispatcherEquipmentWorkspace = lazy(() =>
+  import("./DispatcherEquipment").then((module) => ({ default: module.DispatcherEquipmentWorkspace })),
 );
 const NotificationSettingsWorkspace = lazy(() =>
   import("./NotificationSettings").then((module) => ({ default: module.NotificationSettingsWorkspace })),
@@ -2077,6 +2083,23 @@ export default function App() {
         controls.setStatus(successMessage);
         setDispatcherSubmissionVersion((version) => version + 1);
         callbacks.onSuccess?.(successMessage);
+        return;
+      }
+
+      // Список оборудования изменили, пока анкета была открыта: сервер требует
+      // текущий список, поэтому анкету перечитываем и просим дозаполнить.
+      if (isDispatcherEquipmentListChanged(result.message)) {
+        const refreshedForms = await requestDispatcherForms({
+          localFallback: isLocalTestFallbackEnabled,
+        });
+
+        if (refreshedForms.status === "ready") {
+          setDispatcherForms(refreshedForms);
+        }
+
+        controls.setStatus(
+          "Список оборудования изменился. Заполните новые позиции и отправьте отчёт ещё раз.",
+        );
         return;
       }
 
@@ -7352,6 +7375,12 @@ function DispatcherEquipmentFormBody({
         {equipmentFeed.status === "loading" ? (
           <LoadingIndicator label={equipmentFeed.message} variant="panel" />
         ) : null}
+        {equipmentOptions.length === 0 ? (
+          <p className="dispatcher-status-line" role="status">
+            Список оборудования пуст. Его ведёт администратор в разделе
+            «Учётные записи → Справочники».
+          </p>
+        ) : null}
         <div className="equipment-status-grid">
           {equipmentOptions.map((equipment) => {
             const submission = completionMap.get(equipment);
@@ -11908,6 +11937,8 @@ function AdminAccountsWorkspace({
   const canManage = canManageUsers(profile);
   const canManageAccess = hasCapability(profile, "platform.manage_access");
   const canManageIncidentLocations = hasCapability(profile, "platform.manage_incident_locations");
+  const canManageDispatcherEquipment = hasCapability(profile, "platform.manage_dispatcher_equipment");
+  const canManageReferences = canManageIncidentLocations || canManageDispatcherEquipment;
   const [accountsState, setAccountsState] = useState<AdminAccountsLoadState>({
     status: "loading",
     message: "Загружаем учётные записи.",
@@ -12812,7 +12843,7 @@ function AdminAccountsWorkspace({
     <section className="admin-workspace" aria-label="Учётные записи">
       <div className="admin-accounts-list">
         <div
-          className={`admin-accounts-tabs${canManageIncidentLocations ? " admin-accounts-tabs-four" : ""}`}
+          className={`admin-accounts-tabs${canManageReferences ? " admin-accounts-tabs-four" : ""}`}
           role="tablist"
           aria-label="Разделы учётных записей"
         >
@@ -12820,7 +12851,7 @@ function AdminAccountsWorkspace({
             ["accounts", "Учётные записи"],
             ["positions", "Должности"],
             ["notifications", "Уведомления"],
-            ...(canManageIncidentLocations ? [["references", "Справочники"]] as const : []),
+            ...(canManageReferences ? [["references", "Справочники"]] as const : []),
           ] as const).map(([id, label]) => (
             <button
               aria-controls={`admin-accounts-panel-${id}`}
@@ -13315,14 +13346,21 @@ function AdminAccountsWorkspace({
           </div>
         ) : null}
 
-        {activeSection === "references" && canManageIncidentLocations ? (
+        {activeSection === "references" && canManageReferences ? (
           <div
             aria-labelledby="admin-accounts-tab-references"
             className="admin-accounts-panel"
             id="admin-accounts-panel-references"
             role="tabpanel"
           >
-            <IncidentLocationsWorkspace onShowToast={onShowToast} />
+            <div className="admin-references-sections">
+              {canManageIncidentLocations ? (
+                <IncidentLocationsWorkspace onShowToast={onShowToast} />
+              ) : null}
+              {canManageDispatcherEquipment ? (
+                <DispatcherEquipmentWorkspace onShowToast={onShowToast} />
+              ) : null}
+            </div>
           </div>
         ) : null}
       </div>

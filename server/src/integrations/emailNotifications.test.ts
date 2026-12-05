@@ -424,13 +424,15 @@ test("buildDispatcherSubmissionEmail adds mechanical and electrical recipients f
   assert.doesNotMatch(message?.text ?? "", /^Форма:/m);
 });
 
-test("buildEquipmentReportEmail sends one message with all equipment rows", () => {
+// Порядок позиций задаёт сервер по списку оборудования экземпляра: письмо его сохраняет.
+test("buildEquipmentReportEmail sends one message with all equipment rows in the given order", () => {
   const message = buildEquipmentReportEmail(
     [
       buildSubmission("equipment", {
         reportDate: "06.07.2026",
-        equipment: "Бегуны №1",
-        productionTons: "14",
+        equipment: "Пресс №1",
+        productionTons: "42.5",
+        note: "План выполнен",
       }),
       buildSubmission("equipment", {
         reportDate: "06.07.2026",
@@ -440,9 +442,8 @@ test("buildEquipmentReportEmail sends one message with all equipment rows", () =
       }),
       buildSubmission("equipment", {
         reportDate: "06.07.2026",
-        equipment: "Пресс №1",
-        productionTons: "42.5",
-        note: "План выполнен",
+        equipment: "Бегуны №1",
+        productionTons: "14",
       }),
     ],
     {

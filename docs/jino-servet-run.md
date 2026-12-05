@@ -131,6 +131,9 @@ SMB_DEPLOY_BRANCH=main npm run deploy:jino:dual
 - применяет миграции с env конкретной среды;
 - загружает ведомость учёта вагонов (`wagons:import -- --apply`); уже
   загруженная ведомость пропускается;
+- загружает первый список оборудования дневного отчёта
+  (`dispatcher:equipment-import -- --apply`); если у экземпляра список уже был,
+  шаг ничего не меняет. Оба шага данных — только для экземпляров НМОУ;
 - собирает backend;
 - собирает frontend в нужном Vite mode;
 - проверяет наличие `dist/.htaccess` с HTTP → HTTPS redirect и security headers;

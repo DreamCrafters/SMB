@@ -44,26 +44,9 @@ export type PublicDispatcherFormDefinition = Omit<
 export type PublicDispatcherFormOptions = {
   incidentLocationOptions?: readonly string[];
   incidentResponsibleOptions?: readonly string[];
+  /** Оборудование дневного отчёта из БД экземпляра, в порядке анкеты. */
+  equipmentOptions?: readonly string[];
 };
-
-const equipmentOptions = [
-  "Пресс №1",
-  "Пресс №2",
-  "Пресс №3",
-  "Пресс №4",
-  "Пресс №5",
-  "Пресс №6",
-  "Бегуны №1",
-  "Бегуны №2",
-  "Бегуны №3",
-  "Бегуны №4",
-  "Бегуны №5",
-  "Бегуны №6",
-  "Дезинтегратор №2",
-  "Сушильный №2",
-  "Шаровая №1",
-  "Шаровая №2",
-] as const;
 
 const downtimeReasonOptions = [
   "Замена марки/формы",
@@ -120,7 +103,9 @@ export const dispatcherForms: readonly DispatcherFormDefinition[] = [
         label: "Оборудование",
         type: "select",
         required: true,
-        options: equipmentOptions,
+        // Список хранится в БД экземпляра (`dispatcher_equipment`): анкета и
+        // проверка отчёта получают его от сервера, здесь вариантов нет.
+        options: [],
       },
       {
         name: "productionTons",
@@ -502,6 +487,10 @@ function readPublicDispatcherFormField(
   field: DispatcherFormField,
   options: PublicDispatcherFormOptions,
 ) {
+  if (formId === "equipment" && field.name === "equipment") {
+    return { ...field, options: options.equipmentOptions ?? [] };
+  }
+
   if (
     formId === "incident" &&
     field.name === "location" &&

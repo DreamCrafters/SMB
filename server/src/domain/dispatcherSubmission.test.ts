@@ -21,6 +21,23 @@ const requiredProductionBankInput = {
   coshMaster: "Сидоров С.С.",
 };
 
+// Оборудование живёт в БД экземпляра: проверка получает его список от сервера.
+const equipmentOptions = { fieldOptions: { equipment: ["Пресс №1", "Шаровая №3"] } };
+
+test("validateDispatcherSubmissionDraft checks equipment only against the list it is given", () => {
+  const payload = { reportDate: "2026-12-05", equipment: "Шаровая №3", productionTons: "4" };
+
+  assert.equal(validateDispatcherSubmissionDraft({ formId: "equipment", payload }).ok, false);
+  assert.equal(validateDispatcherSubmissionDraft({ formId: "equipment", payload }, equipmentOptions).ok, true);
+  assert.equal(
+    validateDispatcherSubmissionDraft(
+      { formId: "equipment", payload },
+      { fieldOptions: { equipment: ["Пресс №1"] } },
+    ).ok,
+    false,
+  );
+});
+
 test("validateDispatcherSubmissionDraft accepts and trims a known form payload", () => {
   const result = validateDispatcherSubmissionDraft({
     formId: "equipment",
@@ -30,7 +47,7 @@ test("validateDispatcherSubmissionDraft accepts and trims a known form payload",
       productionTons: " 42,5 ",
       note: "",
     },
-  });
+  }, equipmentOptions);
 
   assert.equal(result.ok, true);
 
@@ -58,7 +75,7 @@ test("validateDispatcherSubmissionDraft rejects malformed form payloads", () => 
       productionTons: "много",
       extraField: "not allowed",
     },
-  });
+  }, equipmentOptions);
 
   assert.equal(result.ok, false);
 
@@ -99,7 +116,7 @@ test("validateDispatcherSubmissionDraft rejects empty equipment reports", () => 
       reportDate: "2026-06-18",
       equipment: "Пресс №1",
     },
-  });
+  }, equipmentOptions);
 
   assert.equal(result.ok, false);
 
@@ -324,7 +341,7 @@ test("validateDispatcherSubmissionDraft rejects downtime reason without positive
       downtimeHours: "0",
       productionTons: "10",
     },
-  });
+  }, equipmentOptions);
 
   assert.equal(result.ok, false);
 
@@ -342,7 +359,7 @@ test("validateDispatcherSubmissionDraft rejects downtime hours without reason", 
       downtimeHours: "7",
       productionTons: "10",
     },
-  });
+  }, equipmentOptions);
 
   assert.equal(result.ok, false);
 
@@ -361,7 +378,7 @@ test("validateDispatcherSubmissionDraft rejects reserve downtime under 8 hours",
       downtimeHours: "7",
       productionTons: "10",
     },
-  });
+  }, equipmentOptions);
 
   assert.equal(result.ok, false);
 
@@ -379,7 +396,7 @@ test("validateDispatcherSubmissionDraft rejects downtime under 8 hours without p
       downtimeReason: "Замена марки/формы",
       downtimeHours: "7",
     },
-  });
+  }, equipmentOptions);
 
   assert.equal(result.ok, false);
 
@@ -398,7 +415,7 @@ test("validateDispatcherSubmissionDraft accepts productive downtime under 8 hour
       downtimeHours: "7",
       productionTons: "1",
     },
-  });
+  }, equipmentOptions);
 
   assert.equal(result.ok, true);
 });
@@ -412,7 +429,7 @@ test("validateDispatcherSubmissionDraft accepts reserve downtime at exactly 8 ho
       downtimeReason: "Резерв",
       downtimeHours: "8",
     },
-  });
+  }, equipmentOptions);
 
   assert.equal(result.ok, true);
 });
@@ -427,7 +444,7 @@ test("validateDispatcherSubmissionDraft rejects downtime over 8 hours", () => {
       downtimeHours: "9",
       productionTons: "1",
     },
-  });
+  }, equipmentOptions);
 
   assert.equal(result.ok, false);
 
@@ -444,7 +461,7 @@ test("buildDispatcherSubmissionDedupeKey scopes equipment reports by date and eq
       equipment: "Пресс №1",
       productionTons: "42",
     },
-  });
+  }, equipmentOptions);
 
   assert.equal(result.ok, true);
 

@@ -88,6 +88,14 @@ test("the incident places right of «Учётные записи» exists only w
   assert.equal(isInstanceApiPath(["business.dispatcher_form"], "/api/dispatcher/incident-locations/x"), true);
 });
 
+test("the dispatcher equipment right of «Учётные записи» exists only with the dispatcher sections", () => {
+  const admin: AccountCapability[] = ["platform.manage_users", "platform.manage_dispatcher_equipment"];
+  assert.deepEqual(filterInstanceCapabilities(foundation, admin), ["platform.manage_users"]);
+  assert.deepEqual(filterInstanceCapabilities(["business.settings", "business.dispatcher_form"], admin), admin);
+  assert.equal(isInstanceApiPath(foundation, "/api/dispatcher/equipment"), false);
+  assert.equal(isInstanceApiPath(["business.dispatcher_form"], "/api/dispatcher/equipment/x"), true);
+});
+
 test("a session profile passes the instance gate without touching the stored one", () => {
   const profile = { userId: "u", displayName: "u", accountType: "business_owner", receivedAt: "2026-11-12T00:00:00Z", activeAccess: {
     accountId: "a", accountType: "business_owner", position: "board_chair", positionDisplayName: "Председатель", displayName: "u", scope: { kind: "organization" }, issuedAt: "2026-11-12T00:00:00Z",

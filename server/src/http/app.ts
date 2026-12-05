@@ -37,6 +37,12 @@ import {
   listIncidentLocations,
   mergeIncidentLocationOptions,
 } from "../domain/incidentLocations.js";
+import {
+  DispatcherEquipmentAlreadyExistsError,
+  DispatcherEquipmentPlacementError,
+  type DispatcherEquipmentRepository,
+} from "../repositories/dispatcherEquipmentRepository.js";
+import { validateDispatcherEquipmentAddRequest } from "../contracts/dispatcherEquipment.js";
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { ServerConfig } from "../config/env.js";
@@ -336,9 +342,10 @@ import {
   createMaxNotificationService,
   type MaxNotificationService,
 } from "../integrations/maxNotifications.js";
-import type {
-  DispatcherNotificationBankContent,
-  DispatcherSubmissionNotificationKind,
+import {
+  sortEquipmentSubmissionsByList,
+  type DispatcherNotificationBankContent,
+  type DispatcherSubmissionNotificationKind,
 } from "../integrations/dispatcherNotifications.js";
 import {
   renderLaboratoryChemicalAnalysisProtocolPdf,
@@ -510,6 +517,7 @@ type AppDependencies = {
   navigationOrder?: NavigationOrderRepository;
   tableLayouts?: TableLayoutsRepository;
   incidentLocations?: IncidentLocationsRepository;
+  dispatcherEquipment?: DispatcherEquipmentRepository;
   dispatcherSpreadsheetImport?: DispatcherSpreadsheetImportService;
   productionPlans?: ProductionPlansRepository;
   productionBrands?: ProductionBrandsDataSource;
@@ -673,6 +681,7 @@ export function createApiServer({
   navigationOrder,
   tableLayouts,
   incidentLocations,
+  dispatcherEquipment,
   dispatcherSpreadsheetImport,
   productionPlans,
   productionBrands = unavailableProductionBrandsDataSource,
@@ -1820,6 +1829,23 @@ export function createApiServer({
         return;
       }
 
+      const dispatcherEquipmentRoute = readDispatcherEquipmentRoute(url.pathname);
+      if (dispatcherEquipmentRoute !== undefined) {
+        await handleDispatcherEquipmentRequest({
+          req,
+          res,
+          route: dispatcherEquipmentRoute,
+          config,
+          devSessions,
+          authService,
+          accounts,
+          dispatcherEquipment,
+          audit,
+          databaseTransaction,
+        });
+        return;
+      }
+
       if (url.pathname === "/api/dispatcher/forms") {
         if (req.method !== "GET") {
           sendJson(res, 405, {
@@ -1848,6 +1874,7 @@ export function createApiServer({
                 ),
             incidentResponsibleOptions:
               referenceData.incidentResponsibleOptions,
+            equipmentOptions: await readDispatcherEquipmentNames(dispatcherEquipment),
           }),
         });
         return;
@@ -1877,7 +1904,8 @@ export function createApiServer({
         }
 
         const payload = await readJsonBody(req);
-        const validation = validateDispatcherEquipmentReportRequest(payload);
+        const equipmentNames = await readDispatcherEquipmentNames(dispatcherEquipment);
+        const validation = validateDispatcherEquipmentReportRequest(payload, equipmentNames);
 
         if (!validation.ok) {
           sendJson(res, 400, {
@@ -1959,7 +1987,7 @@ export function createApiServer({
         });
 
         await notifyDispatcherEquipmentReport(
-          submissions,
+          sortEquipmentSubmissionsByList(submissions, equipmentNames),
           reportStatus,
           referenceDataSource,
           notificationSettings,
@@ -2088,7 +2116,11 @@ export function createApiServer({
           }
 
           const payload = await readJsonBody(req);
-          let validation = validateDispatcherSubmissionDraft(payload);
+          let validation = validateDispatcherSubmissionDraft(payload, {
+            fieldOptions: isRecord(payload) && payload.formId === "equipment"
+              ? { equipment: await readDispatcherEquipmentNames(dispatcherEquipment) }
+              : undefined,
+          });
 
           if (!validation.ok) {
             sendJson(res, 400, {
@@ -9493,6 +9525,119 @@ async function handleIncidentLocationsRequest({
   sendJson(res, 200, await readLocations());
 }
 
+const dispatcherEquipmentPath = "/api/dispatcher/equipment";
+
+type DispatcherEquipmentRoute = { id?: string };
+
+function readDispatcherEquipmentRoute(pathname: string): DispatcherEquipmentRoute | undefined {
+  if (pathname === dispatcherEquipmentPath) return {};
+  const match = /^\/api\/dispatcher\/equipment\/([^/]+)$/.exec(pathname);
+  return match === null ? undefined : { id: decodeURIComponent(match[1] ?? "") };
+}
+
+/**
+ * Оборудование дневного отчёта (05.12.2026). Список видит и меняет только
+ * держатель права раздела «Учётные записи»; диспетчеры получают позиции через
+ * `/api/dispatcher/forms`, а сервер проверяет по ним каждый дневной отчёт.
+ */
+async function handleDispatcherEquipmentRequest({
+  req,
+  res,
+  route,
+  dispatcherEquipment,
+  audit,
+  databaseTransaction,
+  ...accessDependencies
+}: AccessDependencies & {
+  req: IncomingMessage;
+  res: ServerResponse;
+  route: DispatcherEquipmentRoute;
+  dispatcherEquipment: DispatcherEquipmentRepository | undefined;
+  audit: AuditRepository;
+  databaseTransaction: DatabaseTransactionRunner;
+}) {
+  const access = await requireCapability(req, res, {
+    ...accessDependencies,
+    capability: "platform.manage_dispatcher_equipment",
+    message: "Список оборудования ведёт администратор.",
+  });
+  if (access === undefined) return;
+  const allowedMethod = route.id === undefined ? ["GET", "POST"] : ["DELETE"];
+  if (!allowedMethod.includes(req.method ?? "")) {
+    sendJson(res, 405, { error: { code: "access_denied", message: `Используйте ${allowedMethod.join(" или ")}.` } });
+    return;
+  }
+  if (dispatcherEquipment === undefined) {
+    sendJson(res, 503, { error: { code: "server_error", message: "Список оборудования недоступен." } });
+    return;
+  }
+  const readEquipment = async () => ({ equipment: await dispatcherEquipment.list() });
+
+  if (req.method === "GET") {
+    sendJson(res, 200, await readEquipment());
+    return;
+  }
+
+  const actor = { userId: access.profile.userId, displayName: access.profile.displayName };
+
+  if (req.method === "POST") {
+    const validation = validateDispatcherEquipmentAddRequest(await readJsonBody(req));
+    if (!validation.ok) {
+      sendJson(res, 400, { error: { code: "invalid_response", message: validation.message } });
+      return;
+    }
+    try {
+      await runAuditedMutation({
+        transaction: databaseTransaction,
+        audit,
+        mutate: () => dispatcherEquipment.add({ ...validation.value, actor }),
+        buildEvent: (added) => ({
+          actor: buildAuditActor(access.profile),
+          category: "administration",
+          action: "admin.dispatcher_equipment_create",
+          summary: `Добавлено оборудование в дневной отчёт: ${added.name}`,
+          details: [{ label: "Оборудование", value: added.name }],
+          targetType: "dispatcher_equipment",
+          targetId: added.id,
+        }),
+      });
+    } catch (error) {
+      if (error instanceof DispatcherEquipmentAlreadyExistsError) {
+        sendJson(res, 409, { error: { code: "conflict", message: error.message } });
+        return;
+      }
+      if (error instanceof DispatcherEquipmentPlacementError) {
+        sendJson(res, 409, { error: { code: "conflict", message: error.message } });
+        return;
+      }
+      throw error;
+    }
+    sendJson(res, 201, await readEquipment());
+    return;
+  }
+
+  const id = route.id ?? "";
+  const removed = await runAuditedMutation({
+    transaction: databaseTransaction,
+    audit,
+    mutate: () => dispatcherEquipment.remove({ id, actor }),
+    buildEvent: (item) => item === undefined ? undefined : ({
+      actor: buildAuditActor(access.profile),
+      category: "administration",
+      action: "admin.dispatcher_equipment_delete",
+      summary: `Убрано оборудование из дневного отчёта: ${item.name}`,
+      details: [{ label: "Оборудование", value: item.name }],
+      targetType: "dispatcher_equipment",
+      targetId: item.id,
+    }),
+  });
+  if (removed === undefined) {
+    sendJson(res, 404, { error: { code: "not_found", message: "Оборудование уже убрано из списка." } });
+    return;
+  }
+  sendJson(res, 200, await readEquipment());
+}
+
 async function handleProductionBrandsRequest({
   req,
   res,
@@ -14700,6 +14845,7 @@ function sendAdminDatabaseError(res: ServerResponse, error: unknown) {
 
 function validateDispatcherEquipmentReportRequest(
   input: unknown,
+  equipmentNames: readonly string[],
 ): EquipmentReportValidationResult {
   if (!isRecord(input) || Array.isArray(input)) {
     return {
@@ -14722,10 +14868,10 @@ function validateDispatcherEquipmentReportRequest(
 
   if (Array.isArray(input.items)) {
     input.items.forEach((payload, index) => {
-      const validation = validateDispatcherSubmissionDraft({
-        formId: "equipment",
-        payload,
-      });
+      const validation = validateDispatcherSubmissionDraft(
+        { formId: "equipment", payload },
+        { fieldOptions: { equipment: equipmentNames } },
+      );
 
       if (!validation.ok) {
         errors.push(
@@ -14738,7 +14884,7 @@ function validateDispatcherEquipmentReportRequest(
     });
   }
 
-  validateCompleteEquipmentReportItems(items, errors);
+  validateCompleteEquipmentReportItems(items, equipmentNames, errors);
 
   if (errors.length > 0) {
     return {
@@ -14757,13 +14903,13 @@ function validateDispatcherEquipmentReportRequest(
 
 function validateCompleteEquipmentReportItems(
   items: readonly ValidatedDispatcherSubmissionDraft[],
+  requiredEquipment: readonly string[],
   errors: string[],
 ) {
   if (items.length === 0) {
     return;
   }
 
-  const requiredEquipment = readEquipmentOptions();
   const submittedEquipment = new Set<string>();
   const duplicates = new Set<string>();
 
@@ -14792,13 +14938,13 @@ function validateCompleteEquipmentReportItems(
   }
 }
 
-function readEquipmentOptions() {
-  return (
-    getDispatcherFormDefinition("equipment")?.fields.find(
-      (field) => field.name === "equipment",
-    )?.options ?? []
-  );
+/** Действующее оборудование дневного отчёта в порядке анкеты; без хранилища списка нет. */
+async function readDispatcherEquipmentNames(
+  dispatcherEquipment: DispatcherEquipmentRepository | undefined,
+) {
+  return (await dispatcherEquipment?.list() ?? []).map((item) => item.name);
 }
+
 
 function readEquipmentReportStatus(
   report: {

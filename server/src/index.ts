@@ -14,6 +14,7 @@ import { initiativeContourIds, initiativeContours, readInitiativeContourByAssign
 import type { InitiativeModules } from "./http/app.js";
 import { createTableLayoutsRepository } from "./repositories/tableLayoutsRepository.js";
 import { createIncidentLocationsRepository } from "./repositories/incidentLocationsRepository.js";
+import { createDispatcherEquipmentRepository } from "./repositories/dispatcherEquipmentRepository.js";
 import { readServerConfig } from "./config/env.js";
 import { runMigrations } from "./db/migrations.js";
 import {
@@ -224,6 +225,7 @@ const server = createApiServer({
   navigationOrder: createNavigationOrderRepository(pool),
   tableLayouts: createTableLayoutsRepository(pool),
   incidentLocations: createIncidentLocationsRepository(pool),
+  dispatcherEquipment: createDispatcherEquipmentRepository(pool),
   audit: createAuditRepository(pool),
   databaseTransaction: database.transaction,
   productionSnapshot,

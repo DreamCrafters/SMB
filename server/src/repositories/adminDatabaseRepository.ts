@@ -683,9 +683,18 @@ async function updateDispatcherSubmission(
      * может оставить любой пункт пустым. Разбор значений, нормализация и запрет
      * неизвестных полей остаются.
      */
+    // Оборудование записи — её связующая идентичность и в редакторе не меняется,
+    // поэтому допустимо только сохранённое название, даже если позицию уже убрали
+    // из списка дневного отчёта.
+    const storedEquipment = existingPayload.equipment?.trim();
     const validation = validateDispatcherSubmissionDraft(
       { formId: form.id, payload: editablePayload },
-      { requireValues: false },
+      {
+        requireValues: false,
+        ...(form.id === "equipment" && storedEquipment !== undefined && storedEquipment.length > 0
+          ? { fieldOptions: { equipment: [storedEquipment] } }
+          : {}),
+      },
     );
 
     if (!validation.ok) {
