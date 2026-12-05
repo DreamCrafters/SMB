@@ -1930,7 +1930,8 @@ function isProductionBrandCategoryTotals(value: unknown) {
     isOptionalNumber(value.dayFact) &&
     isOptionalNumber(value.monthPlan) &&
     isOptionalNumber(value.monthFact) &&
-    isOptionalNumber(value.deviation)
+    isOptionalNumber(value.deviation) &&
+    isOptionalNumber(value.yearDeviation)
   );
 }
 
@@ -1994,7 +1995,8 @@ function isProductionMetricRow(value: unknown): value is ProductionMetricRow {
     isOptionalNumber(value.dayFact) &&
     isOptionalNumber(value.monthPlan) &&
     isOptionalNumber(value.monthFact) &&
-    isOptionalNumber(value.deviation)
+    isOptionalNumber(value.deviation) &&
+    isOptionalNumber(value.yearDeviation)
   );
 }
 

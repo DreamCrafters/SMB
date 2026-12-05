@@ -21,6 +21,8 @@ export type ProductionMetricRow = ProductionReportBaseRow & {
   monthPlan?: number;
   monthFact?: number;
   deviation?: number;
+  /** Накопленное с 1 января отклонение: итоги прошлых месяцев года плюс `deviation` строки. */
+  yearDeviation?: number;
 };
 
 export type ProductionBrandFact = {
@@ -70,6 +72,7 @@ export type ProductionBrandCategoryTotals = {
   monthPlan?: number;
   monthFact?: number;
   deviation?: number;
+  yearDeviation?: number;
 };
 
 export type ProductionJarMeasurementTotals = {
@@ -224,6 +227,7 @@ function buildBrandCategoryTotals(
     monthPlan: latestRow?.monthPlan,
     monthFact: latestRow?.monthFact,
     deviation: latestRow?.deviation,
+    yearDeviation: latestRow?.yearDeviation,
   };
 }
 
@@ -509,7 +513,7 @@ function buildBrandRows(
   const factsByMonthAndBrand = new Map<string, number>();
   const brandLabels = new Map<string, string>();
 
-  return reports.flatMap((report) => {
+  const rows = reports.flatMap((report) => {
     const dailyFacts = readDailyBrandFacts(
       report.submission.payload,
       prefix,
@@ -559,7 +563,42 @@ function buildBrandRows(
       dayFact,
       ...readMonthlyValues(totals, categoryPlan.monthPlan),
     }];
-  }).sort(compareRowsByReportDateDescending);
+  });
+
+  return addYearDeviation(rows).sort(compareRowsByReportDateDescending);
+}
+
+/**
+ * Накопленное с начала года отклонение. Принимает строки в порядке возрастания
+ * даты. Месяц вносит итоговое (по последней строке месяца) отклонение, поэтому
+ * месяц без отчётов, а значит без строк, не добавляет свой план в годовое
+ * отставание; месяц без отклонения (план не задан) не вносит ничего.
+ */
+function addYearDeviation(
+  rows: ProductionBrandCategoryRow[],
+): ProductionBrandCategoryRow[] {
+  const finalDeviationByMonth = new Map<string, number | undefined>();
+
+  for (const row of rows) {
+    finalDeviationByMonth.set(row.reportDate.slice(0, 7), row.deviation);
+  }
+
+  return rows.map((row) => {
+    const month = row.reportDate.slice(0, 7);
+    let yearDeviation = row.deviation;
+
+    for (const [otherMonth, deviation] of finalDeviationByMonth) {
+      if (
+        deviation !== undefined &&
+        otherMonth < month &&
+        otherMonth.slice(0, 4) === month.slice(0, 4)
+      ) {
+        yearDeviation = (yearDeviation ?? 0) + deviation;
+      }
+    }
+
+    return { ...row, yearDeviation };
+  });
 }
 
 function readDailyBrandFacts(

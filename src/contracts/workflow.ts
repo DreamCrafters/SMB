@@ -112,6 +112,7 @@ export type ProductionMetricRow = ProductionReportBaseRow & {
   monthPlan?: number;
   monthFact?: number;
   deviation?: number;
+  yearDeviation?: number;
 };
 
 export type ProductionBrandFact = {
@@ -159,6 +160,7 @@ export type ProductionBrandCategoryTotals = {
   monthPlan?: number;
   monthFact?: number;
   deviation?: number;
+  yearDeviation?: number;
 };
 
 export type ProductionJarMeasurementTotals = {

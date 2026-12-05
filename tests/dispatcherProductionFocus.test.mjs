@@ -298,6 +298,7 @@ test("production dashboard shows visible row count and column totals below secti
                 monthPlan: 380,
                 monthFact: 311.73,
                 deviation: -68.27,
+                yearDeviation: -268.27,
               },
               {
                 reportId: "production-latest",
@@ -308,6 +309,7 @@ test("production dashboard shows visible row count and column totals below secti
                 monthPlan: 760,
                 monthFact: 568.41,
                 deviation: -191.59,
+                yearDeviation: -391.59,
               },
               {
                 reportId: "production-middle",
@@ -319,6 +321,7 @@ test("production dashboard shows visible row count and column totals below secti
                 monthPlan: 760,
                 monthFact: 568.41,
                 deviation: -191.59,
+                yearDeviation: -391.59,
               },
             ],
             sorting: [],
@@ -336,6 +339,7 @@ test("production dashboard shows visible row count and column totals below secti
               monthPlan: 760,
               monthFact: 568.41,
               deviation: -191.59,
+              yearDeviation: -391.59,
             },
           },
         }),
@@ -368,7 +372,19 @@ test("production dashboard shows visible row count and column totals below secti
       "760",
       "568,41",
       "-191,59",
+      "-391,59",
     ]);
+    const headings = [
+      ...dom.window.document.querySelectorAll(
+        ".production-dashboard-headings-row > *",
+      ),
+    ].map((cell) => cell.textContent);
+    assert.equal(headings.at(-2), "Разница");
+    assert.equal(headings.at(-1), "Разница с начала года");
+    const firstRowCells = [
+      ...dom.window.document.querySelectorAll("tbody tr:first-child > *"),
+    ].map((cell) => cell.textContent);
+    assert.equal(firstRowCells.at(-1), "-268,27");
 
     await React.act(async () => root.unmount());
   } finally {
@@ -416,6 +432,8 @@ test("forming dashboard filters report rows by product brand", async () => {
               facts: [{ brand: "МКР-2", value: 7, monthValue: 7 }],
               dayFact: 7,
               monthFact: 12,
+              deviation: -3,
+              yearDeviation: -33,
             },
           ],
           sorting: [],
@@ -426,10 +444,23 @@ test("forming dashboard filters report rows by product brand", async () => {
         },
         totals: {
           ...emptyProductionTableTotals(),
-          forming: { rowCount: 2, dayFact: 12, monthFact: 12 },
+          forming: {
+            rowCount: 2,
+            dayFact: 12,
+            monthFact: 12,
+            deviation: -3,
+            yearDeviation: -33,
+          },
         },
       }));
     });
+
+    const readLastCells = () => [
+      ...rootElement.querySelectorAll(
+        ".production-dashboard-totals-row > *:last-child, tbody tr:last-child > *:last-child",
+      ),
+    ].map((cell) => cell.textContent);
+    assert.deepEqual(readLastCells(), ["-33", "-33"]);
 
     const brandFilter = rootElement.querySelector(
       'input[aria-label="Фильтр по марке"]',
@@ -447,6 +478,8 @@ test("forming dashboard filters report rows by product brand", async () => {
     );
     assert.match(rootElement.textContent ?? "", /МКР-2/u);
     assert.doesNotMatch(rootElement.textContent ?? "", /МКР-1/u);
+    // План по маркам не распределяется: годовая разница скрыта вместе с обычной.
+    assert.deepEqual(readLastCells(), ["—", "—"]);
 
     await React.act(async () => root.unmount());
   } finally {

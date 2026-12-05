@@ -235,6 +235,7 @@ test("buildProductionReportTables calculates monthly forming and sorting values"
       monthPlan: 20,
       monthFact: 19,
       deviation: -1,
+      yearDeviation: -1,
       receivedAt: "2026-07-02T18:00:00.000Z",
     },
   ]);
@@ -251,6 +252,7 @@ test("buildProductionReportTables calculates monthly forming and sorting values"
       monthPlan: 12,
       monthFact: 12,
       deviation: 0,
+      yearDeviation: 0,
       receivedAt: "2026-07-02T18:00:00.000Z",
     },
   ]);
@@ -297,6 +299,7 @@ test("local production totals mirror the server rules for the visible range", ()
           monthPlan: 380,
           monthFact: 311.73,
           deviation: -68.27,
+          yearDeviation: -68.27,
         },
         {
           reportId: "visible-without-plan",
@@ -307,6 +310,7 @@ test("local production totals mirror the server rules for the visible range", ()
           monthPlan: 475,
           monthFact: 311.73,
           deviation: -163.27,
+          yearDeviation: -163.27,
         },
         {
           reportId: "visible-latest",
@@ -318,6 +322,7 @@ test("local production totals mirror the server rules for the visible range", ()
           monthPlan: 570,
           monthFact: 393.89,
           deviation: -176.11,
+          yearDeviation: -176.11,
         },
       ],
       sorting: [],
@@ -336,6 +341,7 @@ test("local production totals mirror the server rules for the visible range", ()
     monthPlan: 570,
     monthFact: 393.89,
     deviation: -176.11,
+    yearDeviation: -176.11,
   });
   assert.equal(totals.sorting.rowCount, 0);
   assert.equal(totals.sorting.dayPlan, undefined);
@@ -425,6 +431,7 @@ test("forming brand filter removes unrelated facts from mixed report rows", () =
       monthPlan: 40,
       monthFact: 25,
       deviation: -15,
+      yearDeviation: -40,
     },
   ], "мкр-2");
 
@@ -436,6 +443,49 @@ test("forming brand filter removes unrelated facts from mixed report rows", () =
     dayFact: 7,
     monthFact: 15,
   });
+});
+
+test("local production rows accumulate the deviation from the start of the year", () => {
+  const tables = buildProductionReportTables(
+    [
+      buildSubmission("production-june", "production", {
+        reportDate: "30.06.2026",
+        formingPlan: "10",
+        formingDay: "7",
+      }),
+      buildSubmission("production-july-1", "production", {
+        reportDate: "01.07.2026",
+        formingPlan: "10",
+        formingDay: "12",
+      }),
+      buildSubmission("production-july-2", "production", {
+        reportDate: "02.07.2026",
+        formingPlan: "10",
+        formingDay: "10",
+      }),
+      buildSubmission("production-august", "production", {
+        reportDate: "01.08.2026",
+        formingDay: "9",
+      }),
+      buildSubmission("production-january", "production", {
+        reportDate: "11.01.2027",
+        formingPlan: "10",
+        formingDay: "15",
+      }),
+    ],
+    { dateFrom: "2026-07-02", dateTo: "2027-12-31" },
+  );
+  const byId = new Map(tables.forming.map((row) => [row.reportId, row]));
+
+  // Июнь итогом -3, июль итогом +2: годовое накапливает итоги месяцев.
+  assert.equal(byId.get("production-july-2")?.deviation, 2);
+  assert.equal(byId.get("production-july-2")?.yearDeviation, -1);
+  // Август без плана: собственного отклонения нет, остаётся накопленное.
+  assert.equal(byId.get("production-august")?.deviation, undefined);
+  assert.equal(byId.get("production-august")?.yearDeviation, -1);
+  // Январь начинает новый год.
+  assert.equal(byId.get("production-january")?.yearDeviation, 5);
+  assert.equal(byId.has("production-june"), false);
 });
 
 test("buildProductionReportTables groups unformed products and chamotte by brand", () => {
@@ -485,6 +535,7 @@ test("buildProductionReportTables groups unformed products and chamotte by brand
       monthPlan: 8,
       monthFact: 7,
       deviation: -1,
+      yearDeviation: -1,
       receivedAt: "2026-07-04T00:00:00.000Z",
     },
   ]);
@@ -498,6 +549,7 @@ test("buildProductionReportTables groups unformed products and chamotte by brand
       monthPlan: 8,
       monthFact: 8,
       deviation: 0,
+      yearDeviation: 0,
       receivedAt: "2026-07-04T00:00:00.000Z",
     },
   ]);

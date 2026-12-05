@@ -11330,6 +11330,7 @@ test("remote API returns server-calculated production report tables", async () =
           monthPlan: 20,
           monthFact: 20,
           deviation: 0,
+          yearDeviation: 0,
           receivedAt: "2026-07-02T18:00:01.000Z",
         },
         {
@@ -11341,6 +11342,7 @@ test("remote API returns server-calculated production report tables", async () =
           monthPlan: 10,
           monthFact: 8,
           deviation: -2,
+          yearDeviation: -2,
           receivedAt: "2026-07-01T18:00:01.000Z",
         },
       ],
@@ -11356,6 +11358,7 @@ test("remote API returns server-calculated production report tables", async () =
         monthPlan: 20,
         monthFact: 20,
         deviation: 0,
+        yearDeviation: 0,
       },
     );
   }, repository);

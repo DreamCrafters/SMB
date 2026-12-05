@@ -550,6 +550,7 @@ export function buildProductionBrandCategoryTotals(
     monthPlan: latestRow?.monthPlan,
     monthFact: latestRow?.monthFact,
     deviation: latestRow?.deviation,
+    yearDeviation: latestRow?.yearDeviation,
   };
 }
 
@@ -575,6 +576,7 @@ export function filterProductionBrandCategoryRows(
       monthPlan: _monthPlan,
       monthFact: _monthFact,
       deviation: _deviation,
+      yearDeviation: _yearDeviation,
       ...baseRow
     } = row;
 
@@ -733,6 +735,7 @@ function buildProductionBrandRows(
     { plan: number; fact: number; hasPlan: boolean; hasFact: boolean }
   >();
   const factsByMonthAndBrand = new Map<string, number>();
+  const finalDeviationByMonth = new Map<string, number | undefined>();
   const rows: ProductionBrandCategoryRow[] = [];
 
   for (const report of reports) {
@@ -780,10 +783,25 @@ function buildProductionBrandRows(
 
     totalsByMonth.set(month, totals);
 
-    if (
-      (dayPlan === undefined && dayFact === undefined) ||
-      !isDateInRange(report.reportDate, range)
-    ) continue;
+    if (dayPlan === undefined && dayFact === undefined) continue;
+
+    const deviation =
+      totals.hasPlan && totals.hasFact ? totals.fact - totals.plan : undefined;
+    let yearDeviation = deviation;
+
+    // Отчёты идут по возрастанию даты: в карте только прошлые месяцы и текущий.
+    finalDeviationByMonth.set(month, deviation);
+    for (const [otherMonth, otherDeviation] of finalDeviationByMonth) {
+      if (
+        otherDeviation !== undefined &&
+        otherMonth < month &&
+        otherMonth.slice(0, 4) === month.slice(0, 4)
+      ) {
+        yearDeviation = (yearDeviation ?? 0) + otherDeviation;
+      }
+    }
+
+    if (!isDateInRange(report.reportDate, range)) continue;
 
     rows.push({
       reportId: report.submission.id,
@@ -793,8 +811,8 @@ function buildProductionBrandRows(
       dayFact,
       monthPlan: totals.hasPlan ? totals.plan : undefined,
       monthFact: totals.hasFact ? totals.fact : undefined,
-      deviation:
-        totals.hasPlan && totals.hasFact ? totals.fact - totals.plan : undefined,
+      deviation,
+      yearDeviation,
       receivedAt: report.submission.receivedAt,
     });
   }

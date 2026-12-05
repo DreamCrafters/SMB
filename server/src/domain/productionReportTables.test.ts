@@ -83,6 +83,7 @@ test("buildProductionReportTables calculates server-owned production analytics",
     monthPlan: 20,
     monthFact: 19,
     deviation: -1,
+    yearDeviation: -1,
     receivedAt: "2026-07-02T18:00:00.000Z",
   });
   assert.deepEqual(tables.sorting[0], {
@@ -97,6 +98,7 @@ test("buildProductionReportTables calculates server-owned production analytics",
     monthPlan: 12,
     monthFact: 12,
     deviation: 0,
+    yearDeviation: 0,
     receivedAt: "2026-07-02T18:00:00.000Z",
   });
   assert.deepEqual(tables.unformed[0], {
@@ -111,6 +113,7 @@ test("buildProductionReportTables calculates server-owned production analytics",
     monthPlan: 14,
     monthFact: 7,
     deviation: -7,
+    yearDeviation: -7,
     receivedAt: "2026-07-02T18:00:00.000Z",
   });
   assert.equal(tables.chamotte[0]?.monthFact, 8);
@@ -457,6 +460,7 @@ test("buildProductionReportTableTotals returns server-owned totals for the visib
     monthPlan: 30,
     monthFact: 26,
     deviation: -4,
+    yearDeviation: -4,
   });
   assert.deepEqual(totals.jars, {
     rowCount: 2,
@@ -473,6 +477,81 @@ test("buildProductionReportTableTotals returns server-owned totals for the visib
     fraction1218Day: 7,
     fraction1218Month: 9,
   });
+});
+
+function buildMonthPlan(month: string, dates: string[], value: number): ProductionPlan {
+  return {
+    month,
+    schedules: {
+      forming: {
+        monthlyPlan: value * dates.length,
+        workingDayCount: dates.length,
+        dailyPlans: dates.map((date) => ({ date, value })),
+      },
+    },
+  };
+}
+
+test("production tables accumulate the deviation from the start of the year", () => {
+  const tables = buildProductionReportTables([
+    // Июнь без отчётов: его план не должен попасть в годовое отставание.
+    buildSubmission("jul-1", { reportDate: "01.07.2026", formingBrand1: "ФЛ-1", formingFact1: "8" }),
+    buildSubmission("jul-2", { reportDate: "02.07.2026", formingBrand1: "ФЛ-1", formingFact1: "15" }),
+    buildSubmission("aug-1", { reportDate: "01.08.2026", formingBrand1: "ФЛ-1", formingFact1: "7" }),
+    // Сентябрь без плана: свой месяц ничего не вносит.
+    buildSubmission("sep-1", { reportDate: "01.09.2026", formingBrand1: "ФЛ-1", formingFact1: "4" }),
+    buildSubmission("oct-1", { reportDate: "01.10.2026", formingBrand1: "ФЛ-1", formingFact1: "12" }),
+  ], [
+    buildMonthPlan("2026-06", ["2026-06-30"], 100),
+    buildMonthPlan("2026-07", ["2026-07-01", "2026-07-02"], 10),
+    buildMonthPlan("2026-08", ["2026-08-01"], 10),
+    buildMonthPlan("2026-10", ["2026-10-01"], 10),
+  ]);
+  const byId = new Map(tables.forming.map((row) => [row.reportId, row]));
+
+  // Июль: -2 за первый день, +3 за второй; итог месяца +3.
+  assert.equal(byId.get("jul-1")?.yearDeviation, -2);
+  assert.equal(byId.get("jul-2")?.deviation, 3);
+  assert.equal(byId.get("jul-2")?.yearDeviation, 3);
+  // Август: итог июля +3 и собственное -3.
+  assert.equal(byId.get("aug-1")?.deviation, -3);
+  assert.equal(byId.get("aug-1")?.yearDeviation, 0);
+  // Месяц без плана: отклонения нет, годовое равно накопленному.
+  assert.equal(byId.get("sep-1")?.deviation, undefined);
+  assert.equal(byId.get("sep-1")?.yearDeviation, 0);
+  // Октябрь: итоги июля +3 и августа -3, сентябрь ничего не вносит, собственное +2.
+  assert.equal(byId.get("oct-1")?.yearDeviation, 2);
+
+  const totals = buildProductionReportTableTotals(tables, {
+    dateFrom: "2026-08-01",
+    dateTo: "2026-09-30",
+  });
+  assert.equal(totals.forming.deviation, undefined);
+  assert.equal(totals.forming.yearDeviation, 0);
+  assert.equal(
+    buildProductionReportTableTotals(tables, { dateFrom: "2026-10-01" })
+      .forming.yearDeviation,
+    2,
+  );
+});
+
+test("production year deviation restarts in January and stays empty without any plan", () => {
+  const tables = buildProductionReportTables([
+    buildSubmission("dec-1", { reportDate: "31.12.2026", formingBrand1: "ФЛ-1", formingFact1: "4" }),
+    buildSubmission("jan-1", { reportDate: "11.01.2027", formingBrand1: "ФЛ-1", formingFact1: "13" }),
+    buildSubmission("sorting-1", { reportDate: "12.01.2027", sortingBrand1: "СО-1", sortingFact1: "5" }),
+  ], [
+    buildMonthPlan("2026-12", ["2026-12-31"], 10),
+    buildMonthPlan("2027-01", ["2027-01-11"], 10),
+  ]);
+  const byId = new Map(tables.forming.map((row) => [row.reportId, row]));
+
+  assert.equal(byId.get("dec-1")?.yearDeviation, -6);
+  assert.equal(byId.get("jan-1")?.deviation, 3);
+  assert.equal(byId.get("jan-1")?.yearDeviation, 3);
+  // Сортировка без плана: ни отклонения, ни годового отклонения.
+  assert.equal(tables.sorting[0]?.deviation, undefined);
+  assert.equal(tables.sorting[0]?.yearDeviation, undefined);
 });
 
 const productionPlan: ProductionPlan = {

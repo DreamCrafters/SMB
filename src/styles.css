@@ -2526,6 +2526,10 @@ p {
   min-width: 920px;
 }
 
+.production-dashboard-brand-table {
+  min-width: 1040px;
+}
+
 .production-dashboard-table th,
 .production-dashboard-table td {
   padding: 10px 11px;

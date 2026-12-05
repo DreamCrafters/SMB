@@ -45,7 +45,7 @@ export const tableDefinitions = {
   "production.banks": defineTable("Банки: отчёт", ["metric", "bank.1", "bank.2", "bank.3", "bank.4"]),
   "production.brands": defineTable("Выработка по маркам", ["dayPlan", "monthPlan", "monthFact", "deviation"]),
   "production.granulation": defineTable("Грануляция: ввод", ["plates", "millHours", "fraction1630", "fraction1218"]),
-  "dashboard.brands": defineTable("Выработка по маркам: история", ["date", "brand", "dayPlan", "dayFact", "monthPlan", "monthFact", "deviation"]),
+  "dashboard.brands": defineTable("Выработка по маркам: история", ["date", "brand", "dayPlan", "dayFact", "monthPlan", "monthFact", "deviation", "yearDeviation"]),
   "dashboard.banks": defineTable("Банки: история", ["date", "bank", "material", "startMeasured", "startShipped", "endMeasured", "endShipped", "usedMeasured", "usedShipped"]),
   "dashboard.granulation": defineTable("Грануляция: история", ["date", "plates", "millHours", "day1630", "month1630", "day1218", "month1218"]),
   "dispatcher.equipment": defineTable("Оборудование", ["equipment", "production", "downtime", "reasons"]),

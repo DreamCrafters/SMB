@@ -8449,6 +8449,7 @@ function ProductionBrandDashboardTable({
             <TableCell>{formatOptionalNumber(totals.monthPlan)}</TableCell>
             <TableCell>{formatOptionalNumber(totals.monthFact)}</TableCell>
             <TableCell>{formatOptionalNumber(totals.deviation)}</TableCell>
+            <TableCell>{formatOptionalNumber(totals.yearDeviation)}</TableCell>
           </tr>
           <tr className="production-dashboard-headings-row">
             <TableHeader scope="col">Дата</TableHeader>
@@ -8471,6 +8472,7 @@ function ProductionBrandDashboardTable({
             </TableHeader>
             <TableHeader scope="col">Месяц, факт</TableHeader>
             <TableHeader scope="col">Разница</TableHeader>
+            <TableHeader scope="col">Разница с начала года</TableHeader>
           </tr>
         </thead>
         <tbody>
@@ -8493,6 +8495,7 @@ function ProductionBrandDashboardTable({
               <TableCell>{formatOptionalNumber(row.monthPlan)}</TableCell>
               <TableCell>{formatOptionalNumber(row.monthFact)}</TableCell>
               <TableCell>{formatOptionalNumber(row.deviation)}</TableCell>
+              <TableCell>{formatOptionalNumber(row.yearDeviation)}</TableCell>
             </tr>
           ))}
         </tbody>
