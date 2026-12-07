@@ -154,6 +154,7 @@ const config: ServerConfig = {
   runMigrationsOnStart: false,
   devAccessEnabled: true,
   warehouse1cIntegration: {},
+  databaseBackup: { enabled: false },
   session: {
     cookieName: "smb_test_session",
     ttlHours: 12,

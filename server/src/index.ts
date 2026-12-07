@@ -66,6 +66,12 @@ import {
   createWarehouse1cReportsFolderReader,
   startWarehouse1cReportsFolderReader,
 } from "./integrations/warehouse1cReportsFolder.js";
+import {
+  createDatabaseBackupLock,
+  createDatabaseBackupRunner,
+  createDatabaseDump,
+  startDatabaseBackups,
+} from "./integrations/databaseBackups.js";
 
 const config = readServerConfig();
 const applicationPool = createDatabasePool(config.databaseUrl);
@@ -266,6 +272,16 @@ if (config.collegiumRemindersEnabled) {
   }
 }
 if (warehouse1cReportsFolder !== undefined) reminderStops.push(startWarehouse1cReportsFolderReader(warehouse1cReportsFolder));
+// Задача 158: каждый экземпляр сам делает ежедневную копию своей БД.
+if (config.databaseBackup.enabled) {
+  reminderStops.push(startDatabaseBackups(createDatabaseBackupRunner({
+    directory: config.databaseBackup.directory,
+    database: config.databaseBackup.database,
+    keepDays: config.databaseBackup.keepDays,
+    dump: createDatabaseDump(config.databaseUrl),
+    acquireLock: createDatabaseBackupLock(applicationPool, config.databaseBackup.database),
+  })));
+}
 const stopReminders = async () => { await Promise.all(reminderStops.map(stop => stop())); };
 
 async function shutdown() {

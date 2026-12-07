@@ -1,7 +1,9 @@
-import { isAbsolute, resolve } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import { config as loadDotenv } from "dotenv";
 import type { AccountNavigationItem } from "../domain/auth.js";
 import { hasInstanceNavigationItem, readInstanceNavigation, type InstanceNavigation } from "../domain/instanceAccess.js";
+import { defaultDatabaseBackupKeepDays, maxDatabaseBackupKeepDays, readDatabaseBackupName } from "../domain/databaseBackups.js";
 
 const serverEnvFile = process.env.SMB_SERVER_ENV_FILE?.trim();
 
@@ -29,7 +31,24 @@ export type ServerConfig = {
   emailNotifications: EmailNotificationConfig;
   maxNotifications: MaxNotificationConfig;
   warehouse1cIntegration: Warehouse1cIntegrationConfig;
+  databaseBackup: DatabaseBackupConfig;
 };
+
+/**
+ * Задача 158: ежедневная копия своей БД в каталог на сервере. По умолчанию
+ * включена в production каждого экземпляра и выключена в test: там копия
+ * production, которую заменяет синхронизация.
+ */
+export type DatabaseBackupConfig =
+  | { enabled: false }
+  | {
+      enabled: true;
+      /** Абсолютный путь; по умолчанию `~/database-backups/<имя БД>`. */
+      directory: string;
+      /** Имя БД из `DATABASE_URL` — начало имени каждого файла копии. */
+      database: string;
+      keepDays: number;
+    };
 
 /**
  * Интеграция с 1С: служба 1С сама кладёт файлы отчётов в папку на сервере, а
@@ -181,6 +200,7 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     ),
     corsOrigins: readList(env.CORS_ORIGIN),
     warehouse1cIntegration: readWarehouse1cIntegrationConfig(env, appEnv),
+    databaseBackup: readDatabaseBackupConfig(env, appEnv, databaseUrl),
     runMigrationsOnStart: env.RUN_MIGRATIONS_ON_START === "true",
     devAccessEnabled: readDevAccessEnabled(env.DEV_ACCESS_ENABLED, appEnv),
     session: {
@@ -409,6 +429,53 @@ function readRequired(env: NodeJS.ProcessEnv, key: string) {
   }
 
   return value;
+}
+
+function readDatabaseBackupConfig(
+  env: NodeJS.ProcessEnv,
+  appEnv: SmbAppEnv,
+  databaseUrl: string,
+): DatabaseBackupConfig {
+  const flag = readOptional(env.DATABASE_BACKUP_ENABLED)?.toLowerCase();
+
+  if (flag !== undefined && flag !== "true" && flag !== "false") {
+    throw new Error("DATABASE_BACKUP_ENABLED must be either true or false.");
+  }
+
+  if (!(flag === undefined ? appEnv === "production" : flag === "true")) {
+    return { enabled: false };
+  }
+
+  const database = readDatabaseName(databaseUrl, "DATABASE_URL");
+  const directory = readOptional(env.DATABASE_BACKUP_DIR) ??
+    join(homedir(), "database-backups", readDatabaseBackupName(database));
+
+  if (!isAbsolute(directory)) {
+    throw new Error("DATABASE_BACKUP_DIR must be an absolute path.");
+  }
+
+  return {
+    enabled: true,
+    directory,
+    database,
+    keepDays: readDatabaseBackupKeepDays(env.DATABASE_BACKUP_KEEP_DAYS),
+  };
+}
+
+function readDatabaseBackupKeepDays(value: string | undefined) {
+  const trimmed = readOptional(value);
+
+  if (trimmed === undefined) return defaultDatabaseBackupKeepDays;
+
+  const days = Number(trimmed);
+
+  if (!Number.isInteger(days) || days < 1 || days > maxDatabaseBackupKeepDays) {
+    throw new Error(
+      `DATABASE_BACKUP_KEEP_DAYS must be an integer from 1 to ${maxDatabaseBackupKeepDays}.`,
+    );
+  }
+
+  return days;
 }
 
 function readWarehouse1cIntegrationConfig(

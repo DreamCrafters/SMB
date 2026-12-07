@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { readServerConfig } from "./env.js";
 
@@ -255,4 +257,43 @@ test("collegium reminders default to production only and allow an explicit switc
   assert.equal(readServerConfig({ ...baseEnv, SMB_APP_ENV: "production" }).collegiumRemindersEnabled, true);
   assert.equal(readServerConfig({ ...baseEnv, COLLEGIUM_REMINDERS_ENABLED: "true" }).collegiumRemindersEnabled, true);
   assert.equal(readServerConfig({ ...baseEnv, SMB_APP_ENV: "production", COLLEGIUM_REMINDERS_ENABLED: "false" }).collegiumRemindersEnabled, false);
+});
+
+test("database backups are on in production by default and kept 30 days in the home directory (задача 158)", () => {
+  assert.deepEqual(readServerConfig({ ...baseEnv, SMB_APP_ENV: "production" }).databaseBackup, {
+    enabled: true,
+    directory: join(homedir(), "database-backups", "smb_test"),
+    database: "smb_test",
+    keepDays: 30,
+  });
+  // A test site holds a copy of production that the sync replaces.
+  assert.deepEqual(readServerConfig(baseEnv).databaseBackup, { enabled: false });
+});
+
+test("database backups allow an explicit switch, directory and retention", () => {
+  assert.deepEqual(
+    readServerConfig({
+      ...baseEnv,
+      DATABASE_BACKUP_ENABLED: "TRUE",
+      DATABASE_BACKUP_DIR: "/srv/backups/smb",
+      DATABASE_BACKUP_KEEP_DAYS: "14",
+    }).databaseBackup,
+    { enabled: true, directory: "/srv/backups/smb", database: "smb_test", keepDays: 14 },
+  );
+  assert.deepEqual(
+    readServerConfig({ ...baseEnv, SMB_APP_ENV: "production", DATABASE_BACKUP_ENABLED: "false" }).databaseBackup,
+    { enabled: false },
+  );
+});
+
+test("database backup settings reject values that would silently change the schedule", () => {
+  const production = { ...baseEnv, SMB_APP_ENV: "production" };
+
+  assert.throws(() => readServerConfig({ ...production, DATABASE_BACKUP_ENABLED: "yes" }), /DATABASE_BACKUP_ENABLED/u);
+  assert.throws(() => readServerConfig({ ...production, DATABASE_BACKUP_DIR: "backups" }), /DATABASE_BACKUP_DIR must be an absolute path/u);
+  for (const value of ["0", "1.5", "abc", "3651"]) {
+    assert.throws(() => readServerConfig({ ...production, DATABASE_BACKUP_KEEP_DAYS: value }), /DATABASE_BACKUP_KEEP_DAYS/u, value);
+  }
+  // A switched-off backup does not validate the rest.
+  assert.deepEqual(readServerConfig({ ...baseEnv, DATABASE_BACKUP_DIR: "backups" }).databaseBackup, { enabled: false });
 });
