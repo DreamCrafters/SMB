@@ -242,6 +242,7 @@ import {
   buildProductionBrandCategoryTotals,
   filterProductionBrandCategoryRows,
   filterProductionReportTables,
+  formatProductionYearDeviationHeading,
   buildVisitorVisitRows,
   type DispatcherFeedGroup,
   type DispatcherFeedPeriod,
@@ -8387,6 +8388,11 @@ export function ProductionReportSummaryTable({
               ? undefined
               : readProductionCurrentMonthPlan(monthOverview, section)
           }
+          // Подпись по строкам периода без фильтра по марке: при фильтре
+          // накопленного отклонения в строках нет, а начало учёта то же.
+          yearDeviationHeading={formatProductionYearDeviationHeading(
+            tables[section],
+          )}
           formAvailable={form !== undefined}
           onOpen={setDetailReportId}
         />
@@ -8457,12 +8463,14 @@ function ProductionBrandDashboardTable({
   rows,
   totals,
   currentMonthPlan,
+  yearDeviationHeading,
   formAvailable,
   onOpen,
 }: {
   rows: ProductionBrandCategoryRow[];
   totals: ProductionBrandCategoryTotals;
   currentMonthPlan?: ProductionCurrentMonthPlan;
+  yearDeviationHeading: string;
   formAvailable: boolean;
   onOpen: (reportId: string) => void;
 }) {
@@ -8501,7 +8509,7 @@ function ProductionBrandDashboardTable({
             </TableHeader>
             <TableHeader scope="col">Месяц, факт</TableHeader>
             <TableHeader scope="col">Разница</TableHeader>
-            <TableHeader scope="col">Разница с начала года</TableHeader>
+            <TableHeader scope="col">{yearDeviationHeading}</TableHeader>
           </tr>
         </thead>
         <tbody>

@@ -1996,7 +1996,10 @@ function isProductionMetricRow(value: unknown): value is ProductionMetricRow {
     isOptionalNumber(value.monthPlan) &&
     isOptionalNumber(value.monthFact) &&
     isOptionalNumber(value.deviation) &&
-    isOptionalNumber(value.yearDeviation)
+    isOptionalNumber(value.yearDeviation) &&
+    (value.yearDeviationStartDate === undefined ||
+      (typeof value.yearDeviationStartDate === "string" &&
+        /^\d{4}-(0[1-9]|1[0-2])-01$/u.test(value.yearDeviationStartDate)))
   );
 }
 

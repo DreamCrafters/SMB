@@ -17,6 +17,7 @@ import {
   buildVisitorVisitRows,
   filterProductionBrandCategoryRows,
   filterProductionReportTables,
+  formatProductionYearDeviationHeading,
 } from "../.test-build/src/services/dispatcherFeedViews.js";
 
 test("buildDispatcherFeedDateRange builds current incomplete periods", () => {
@@ -236,6 +237,7 @@ test("buildProductionReportTables calculates monthly forming and sorting values"
       monthFact: 19,
       deviation: -1,
       yearDeviation: -1,
+      yearDeviationStartDate: "2026-06-01",
       receivedAt: "2026-07-02T18:00:00.000Z",
     },
   ]);
@@ -253,6 +255,7 @@ test("buildProductionReportTables calculates monthly forming and sorting values"
       monthFact: 12,
       deviation: 0,
       yearDeviation: 0,
+      yearDeviationStartDate: "2026-07-01",
       receivedAt: "2026-07-02T18:00:00.000Z",
     },
   ]);
@@ -432,6 +435,7 @@ test("forming brand filter removes unrelated facts from mixed report rows", () =
       monthFact: 25,
       deviation: -15,
       yearDeviation: -40,
+      yearDeviationStartDate: "2026-06-01",
     },
   ], "мкр-2");
 
@@ -486,6 +490,21 @@ test("local production rows accumulate the deviation from the start of the year"
   // Январь начинает новый год.
   assert.equal(byId.get("production-january")?.yearDeviation, 5);
   assert.equal(byId.has("production-june"), false);
+  // Начало накопления — июнь, хотя сама июньская строка вне периода.
+  assert.equal(byId.get("production-july-2")?.yearDeviationStartDate, "2026-06-01");
+  assert.equal(byId.get("production-august")?.yearDeviationStartDate, "2026-06-01");
+  assert.equal(byId.get("production-january")?.yearDeviationStartDate, "2027-01-01");
+  assert.equal(
+    formatProductionYearDeviationHeading(tables.forming),
+    "Разница с\u00a01\u00a0июня\u00a02026, с\u00a01\u00a0января\u00a02027",
+  );
+  assert.equal(
+    formatProductionYearDeviationHeading(
+      tables.forming.filter((row) => row.reportDate < "2027-01-01"),
+    ),
+    "Разница с\u00a01\u00a0июня",
+  );
+  assert.equal(formatProductionYearDeviationHeading([]), "Разница с начала года");
 });
 
 test("buildProductionReportTables groups unformed products and chamotte by brand", () => {
@@ -536,6 +555,7 @@ test("buildProductionReportTables groups unformed products and chamotte by brand
       monthFact: 7,
       deviation: -1,
       yearDeviation: -1,
+      yearDeviationStartDate: "2026-07-01",
       receivedAt: "2026-07-04T00:00:00.000Z",
     },
   ]);
@@ -550,6 +570,7 @@ test("buildProductionReportTables groups unformed products and chamotte by brand
       monthFact: 8,
       deviation: 0,
       yearDeviation: 0,
+      yearDeviationStartDate: "2026-07-01",
       receivedAt: "2026-07-04T00:00:00.000Z",
     },
   ]);

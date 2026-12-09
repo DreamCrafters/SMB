@@ -554,6 +554,50 @@ export function buildProductionBrandCategoryTotals(
   };
 }
 
+const productionYearDeviationStartFormat = new Intl.DateTimeFormat("ru-RU", {
+  day: "numeric",
+  month: "long",
+  timeZone: "UTC",
+});
+
+/**
+ * Подпись колонки накопленного отклонения: учёт может начаться не с 1 января,
+ * поэтому дата берётся из серверного `yearDeviationStartDate` строк
+ * выбранного периода, а не пишется в коде. Внутри года дата одна;
+ * если период захватывает несколько лет, перечисляются все с годом.
+ */
+export function formatProductionYearDeviationHeading(
+  rows: readonly ProductionBrandCategoryRow[],
+) {
+  const startDates = [
+    ...new Set(
+      rows.flatMap((row) =>
+        row.yearDeviationStartDate === undefined
+          ? []
+          : [row.yearDeviationStartDate],
+      ),
+    ),
+  ].sort();
+
+  if (startDates.length === 0) return "Разница с начала года";
+
+  const withYear = startDates.length > 1;
+
+  // Неразрывные пробелы: узкая колонка переносит «Разница / с 1 июля»,
+  // а не отрывает число от месяца.
+  return `Разница ${startDates
+    .map((startDate) => {
+      const dayAndMonth = productionYearDeviationStartFormat
+        .format(new Date(`${startDate}T00:00:00Z`))
+        .replace(/\s/gu, " ");
+
+      return `с ${dayAndMonth}${
+        withYear ? ` ${startDate.slice(0, 4)}` : ""
+      }`;
+    })
+    .join(", ")}`;
+}
+
 export function filterProductionBrandCategoryRows(
   rows: readonly ProductionBrandCategoryRow[],
   query: string,
@@ -577,6 +621,7 @@ export function filterProductionBrandCategoryRows(
       monthFact: _monthFact,
       deviation: _deviation,
       yearDeviation: _yearDeviation,
+      yearDeviationStartDate: _yearDeviationStartDate,
       ...baseRow
     } = row;
 
@@ -788,6 +833,7 @@ function buildProductionBrandRows(
     const deviation =
       totals.hasPlan && totals.hasFact ? totals.fact - totals.plan : undefined;
     let yearDeviation = deviation;
+    let yearDeviationStartMonth = deviation === undefined ? undefined : month;
 
     // Отчёты идут по возрастанию даты: в карте только прошлые месяцы и текущий.
     finalDeviationByMonth.set(month, deviation);
@@ -798,6 +844,11 @@ function buildProductionBrandRows(
         otherMonth.slice(0, 4) === month.slice(0, 4)
       ) {
         yearDeviation = (yearDeviation ?? 0) + otherDeviation;
+        yearDeviationStartMonth =
+          yearDeviationStartMonth === undefined ||
+          otherMonth < yearDeviationStartMonth
+            ? otherMonth
+            : yearDeviationStartMonth;
       }
     }
 
@@ -813,6 +864,9 @@ function buildProductionBrandRows(
       monthFact: totals.hasFact ? totals.fact : undefined,
       deviation,
       yearDeviation,
+      ...(yearDeviationStartMonth === undefined
+        ? {}
+        : { yearDeviationStartDate: `${yearDeviationStartMonth}-01` }),
       receivedAt: report.submission.receivedAt,
     });
   }

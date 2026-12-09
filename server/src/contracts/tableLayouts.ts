@@ -121,7 +121,7 @@ export function getTableColumnWidth(tableId: TableId, columnId: string) {
   }
   if (tableId === "warehouse.stock") return columnId === "warehouse" || columnId === "nomenclature" ? 180 : 140;
   if (tableId === "dashboard.brands") {
-    // Числовые колонки узкие, чтобы обе разницы — за месяц и с начала года — помещались
+    // Числовые колонки узкие, чтобы обе разницы — за месяц и накопленная за год — помещались
     // в окно 1280 px рядом с левым меню без прокрутки.
     const widths: Record<string, number> = { date: 110, brand: 190, dayPlan: 95, dayFact: 95, monthPlan: 130, monthFact: 105, deviation: 100, yearDeviation: 125 };
     return widths[columnId] ?? tableLayoutLimits.defaultWidth;

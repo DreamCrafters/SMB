@@ -84,6 +84,7 @@ test("buildProductionReportTables calculates server-owned production analytics",
     monthFact: 19,
     deviation: -1,
     yearDeviation: -1,
+    yearDeviationStartDate: "2026-07-01",
     receivedAt: "2026-07-02T18:00:00.000Z",
   });
   assert.deepEqual(tables.sorting[0], {
@@ -99,6 +100,7 @@ test("buildProductionReportTables calculates server-owned production analytics",
     monthFact: 12,
     deviation: 0,
     yearDeviation: 0,
+    yearDeviationStartDate: "2026-07-01",
     receivedAt: "2026-07-02T18:00:00.000Z",
   });
   assert.deepEqual(tables.unformed[0], {
@@ -114,6 +116,7 @@ test("buildProductionReportTables calculates server-owned production analytics",
     monthFact: 7,
     deviation: -7,
     yearDeviation: -7,
+    yearDeviationStartDate: "2026-07-01",
     receivedAt: "2026-07-02T18:00:00.000Z",
   });
   assert.equal(tables.chamotte[0]?.monthFact, 8);
@@ -521,6 +524,10 @@ test("production tables accumulate the deviation from the start of the year", ()
   assert.equal(byId.get("sep-1")?.yearDeviation, 0);
   // Октябрь: итоги июля +3 и августа -3, сентябрь ничего не вносит, собственное +2.
   assert.equal(byId.get("oct-1")?.yearDeviation, 2);
+  // Учёт начат в июле: июньский план без отчётов начало не сдвигает.
+  for (const reportId of ["jul-1", "jul-2", "aug-1", "sep-1", "oct-1"]) {
+    assert.equal(byId.get(reportId)?.yearDeviationStartDate, "2026-07-01");
+  }
 
   const totals = buildProductionReportTableTotals(tables, {
     dateFrom: "2026-08-01",
@@ -549,9 +556,12 @@ test("production year deviation restarts in January and stays empty without any 
   assert.equal(byId.get("dec-1")?.yearDeviation, -6);
   assert.equal(byId.get("jan-1")?.deviation, 3);
   assert.equal(byId.get("jan-1")?.yearDeviation, 3);
-  // Сортировка без плана: ни отклонения, ни годового отклонения.
+  assert.equal(byId.get("dec-1")?.yearDeviationStartDate, "2026-12-01");
+  assert.equal(byId.get("jan-1")?.yearDeviationStartDate, "2027-01-01");
+  // Сортировка без плана: ни отклонения, ни годового отклонения, ни его начала.
   assert.equal(tables.sorting[0]?.deviation, undefined);
   assert.equal(tables.sorting[0]?.yearDeviation, undefined);
+  assert.equal("yearDeviationStartDate" in (tables.sorting[0] ?? {}), false);
 });
 
 const productionPlan: ProductionPlan = {

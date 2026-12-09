@@ -113,6 +113,8 @@ export type ProductionMetricRow = ProductionReportBaseRow & {
   monthFact?: number;
   deviation?: number;
   yearDeviation?: number;
+  /** С какого дня считается `yearDeviation` (`YYYY-MM-01`), задаёт сервер. */
+  yearDeviationStartDate?: string;
 };
 
 export type ProductionBrandFact = {

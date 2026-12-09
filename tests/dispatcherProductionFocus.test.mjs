@@ -299,6 +299,7 @@ test("production dashboard shows visible row count and column totals below secti
                 monthFact: 311.73,
                 deviation: -68.27,
                 yearDeviation: -268.27,
+                yearDeviationStartDate: "2026-06-01",
               },
               {
                 reportId: "production-latest",
@@ -310,6 +311,7 @@ test("production dashboard shows visible row count and column totals below secti
                 monthFact: 568.41,
                 deviation: -191.59,
                 yearDeviation: -391.59,
+                yearDeviationStartDate: "2026-06-01",
               },
               {
                 reportId: "production-middle",
@@ -380,7 +382,8 @@ test("production dashboard shows visible row count and column totals below secti
       ),
     ].map((cell) => cell.textContent);
     assert.equal(headings.at(-2), "Разница");
-    assert.equal(headings.at(-1), "Разница с начала года");
+    // Начало учёта приходит с сервера, а не пишется как «с начала года».
+    assert.equal(headings.at(-1), "Разница с\u00a01\u00a0июня");
     const firstRowCells = [
       ...dom.window.document.querySelectorAll("tbody tr:first-child > *"),
     ].map((cell) => cell.textContent);

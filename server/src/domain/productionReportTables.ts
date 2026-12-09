@@ -23,6 +23,11 @@ export type ProductionMetricRow = ProductionReportBaseRow & {
   deviation?: number;
   /** Накопленное с 1 января отклонение: итоги прошлых месяцев года плюс `deviation` строки. */
   yearDeviation?: number;
+  /**
+   * С какого дня считается `yearDeviation` (`YYYY-MM-01`): первый день самого
+   * раннего месяца года, вошедшего в сумму. Учёт может начаться не с января.
+   */
+  yearDeviationStartDate?: string;
 };
 
 export type ProductionBrandFact = {
@@ -586,6 +591,7 @@ function addYearDeviation(
   return rows.map((row) => {
     const month = row.reportDate.slice(0, 7);
     let yearDeviation = row.deviation;
+    let startMonth = row.deviation === undefined ? undefined : month;
 
     for (const [otherMonth, deviation] of finalDeviationByMonth) {
       if (
@@ -594,10 +600,20 @@ function addYearDeviation(
         otherMonth.slice(0, 4) === month.slice(0, 4)
       ) {
         yearDeviation = (yearDeviation ?? 0) + deviation;
+        startMonth =
+          startMonth === undefined || otherMonth < startMonth
+            ? otherMonth
+            : startMonth;
       }
     }
 
-    return { ...row, yearDeviation };
+    return {
+      ...row,
+      yearDeviation,
+      ...(startMonth === undefined
+        ? {}
+        : { yearDeviationStartDate: `${startMonth}-01` }),
+    };
   });
 }
 
