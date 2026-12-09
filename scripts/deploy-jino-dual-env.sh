@@ -15,20 +15,24 @@ TESTS_BUILT_BACKEND="false"
 
 PROD_DOMAIN="${SMB_PROD_DOMAIN:-smb.aonmou.ru}"
 TEST_DOMAIN="${SMB_TEST_DOMAIN:-test.smb.aonmou.ru}"
-# Another organization (задача 147): same code, own checkout, env and database.
+# Other organizations (задачи 147, 157): same code, own checkout, env and database.
 DEMETRA_DOMAIN="${SMB_DEMETRA_DOMAIN:-demetra.aonmou.ru}"
+FVP_DOMAIN="${SMB_FVP_DOMAIN:-fvp.aonmou.ru}"
 
 PROD_ROOT="${SMB_PROD_ROOT:-$HOME/domains/$PROD_DOMAIN}"
 TEST_ROOT="${SMB_TEST_ROOT:-$HOME/domains/$TEST_DOMAIN}"
 DEMETRA_ROOT="${SMB_DEMETRA_ROOT:-$HOME/domains/$DEMETRA_DOMAIN}"
+FVP_ROOT="${SMB_FVP_ROOT:-$HOME/domains/$FVP_DOMAIN}"
 
 PROD_APP_DIR="${SMB_PROD_APP_DIR:-$PROD_ROOT/app}"
 TEST_APP_DIR="${SMB_TEST_APP_DIR:-$TEST_ROOT/app}"
 DEMETRA_APP_DIR="${SMB_DEMETRA_APP_DIR:-$DEMETRA_ROOT/app}"
+FVP_APP_DIR="${SMB_FVP_APP_DIR:-$FVP_ROOT/app}"
 
 PROD_PUBLIC_DIR="${SMB_PROD_PUBLIC_DIR:-$PROD_ROOT/public_html}"
 TEST_PUBLIC_DIR="${SMB_TEST_PUBLIC_DIR:-$TEST_ROOT/public_html}"
 DEMETRA_PUBLIC_DIR="${SMB_DEMETRA_PUBLIC_DIR:-$DEMETRA_ROOT/public_html}"
+FVP_PUBLIC_DIR="${SMB_FVP_PUBLIC_DIR:-$FVP_ROOT/public_html}"
 
 log() {
   printf '\n[%s] %s\n' "$1" "$2"
@@ -249,7 +253,10 @@ case "$DEPLOY_TARGET" in
   demetra)
     deploy_environment "demetra" "production" "$DEMETRA_DOMAIN" "$DEMETRA_ROOT" "$DEMETRA_APP_DIR" "$DEMETRA_PUBLIC_DIR" "false"
     ;;
+  fvp)
+    deploy_environment "fvp" "production" "$FVP_DOMAIN" "$FVP_ROOT" "$FVP_APP_DIR" "$FVP_PUBLIC_DIR" "false"
+    ;;
   *)
-    die "Unknown SMB_DEPLOY_TARGET: $DEPLOY_TARGET (expected test, production, dual, or demetra)"
+    die "Unknown SMB_DEPLOY_TARGET: $DEPLOY_TARGET (expected test, production, dual, demetra, or fvp)"
     ;;
 esac
