@@ -43,6 +43,7 @@ export const accountNavigationItems = [
   "business.personnel",
   "business.warehouse_1c",
   "business.railway_wagons",
+  "business.product_warehouse",
   "business.settings",
   "business.dispatcher_form",
 ] as const;
@@ -101,6 +102,11 @@ export const accountCapabilities = [
   "business.manage_railway_wagon_carriage",
   "business.approve_railway_wagon_logistics",
   "business.confirm_railway_wagon_movement",
+  "business.view_product_warehouse",
+  "business.enter_product_warehouse_output",
+  "business.reserve_product_warehouse",
+  "business.reserve_product_warehouse_all",
+  "business.process_product_warehouse_reservations",
   "business.manage_notification_settings",
   "business.view_overview_visitors",
 ] as const;

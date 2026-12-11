@@ -25,6 +25,7 @@ import type {
 import { boardAssignmentAccessLevels } from "../contracts/accounts.js";
 import { isCollegiumInitiativeAccess } from "../contracts/collegiumInitiatives.js";
 import { isRailwayWagonAccess } from "../contracts/railwayWagons.js";
+import { isProductWarehouseAccess } from "../contracts/productWarehouse.js";
 import { buildDevAccessHeaders } from "./devAccessSessionStorage.js";
 import {
   describeRemoteNetworkFailure,
@@ -878,6 +879,8 @@ function isAdminPositionSummary(value: unknown): value is AdminPositionSummary {
       value.boardAssignmentAccess as (typeof boardAssignmentAccessLevels)[number],
     ) &&
     isRailwayWagonAccess(value.railwayWagonAccess) &&
+    (value.productWarehouseAccess === undefined ||
+      isProductWarehouseAccess(value.productWarehouseAccess)) &&
     isCollegiumInitiativeAccess(value.collegiumInitiativeAccess) &&
     isCollegiumInitiativeAccess(value.managerInitiativeAccess) &&
     typeof value.showOverviewVisitors === "boolean" &&

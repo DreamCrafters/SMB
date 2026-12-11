@@ -3,6 +3,7 @@ import { readInitiativePositionAccess } from "../contracts/collegiumInitiatives.
 import {
   readBoardAssignmentAccess,
   readOverviewVisitorsAccess,
+  readProductWarehouseAccess,
   readRailwayWagonAccess,
 } from "../domain/accountAccessConfiguration.js";
 import {
@@ -36,6 +37,7 @@ export function createInstanceAccountsView(
       ...position,
       boardAssignmentAccess: readBoardAssignmentAccess(capabilities, navigationItems),
       railwayWagonAccess: readRailwayWagonAccess(capabilities, navigationItems),
+      productWarehouseAccess: readProductWarehouseAccess(capabilities, navigationItems),
       assignmentInboxAccess: readAssignmentInboxAccess(capabilities, navigationItems),
       ...readInitiativePositionAccess(capabilities, navigationItems),
       showOverviewVisitors: readOverviewVisitorsAccess(capabilities),

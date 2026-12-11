@@ -833,6 +833,8 @@ const directBrandReferenceColumns = [
   { table: "laboratory_results", column: "product_brand" },
   { table: "refractory_wagons", column: "product_brand" },
   { table: "laboratory_green_product_quality_journal", column: "product_brand" },
+  // Задача 161: позиции «Оперативного склада» (и убранные из учёта — ради истории броней).
+  { table: "product_warehouse_items", column: "product_brand" },
 ] as const;
 
 const directBulkBrandReferenceColumns = directBrandReferenceColumns.filter(

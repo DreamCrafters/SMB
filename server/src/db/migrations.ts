@@ -5366,6 +5366,127 @@ const migrations: Migration[] = [
           );`,
     ],
   },
+  {
+    /**
+     * Задача 161 и «Положение о ведении оперативного складского учёта» (приказ ГД
+     * № 195): раздел «Оперативный складской учёт». Позиция — партия готовой
+     * продукции одной марки; её вносит ОТК. Остаток меняется только операциями
+     * реестра `product_warehouse_movements` (поступление, отгрузка, корректировка
+     * с комментарием), строки реестра не удаляются и хранят позицию на момент
+     * операции. Заявку на бронь менеджера подтверждает или отклоняет склад;
+     * подтверждённое и не отгруженное количество (`confirmed`,
+     * `partially_shipped`) хранится счётчиком `reserved_pieces` в строке позиции
+     * и не может превысить остаток: сервер меняет его под блокировкой этой
+     * строки, а ограничение БД страхует инвариант. Компании — отдельный список, одна компания —
+     * одна строка по ключу без регистра. Должностям вкладку и роли выдаёт
+     * администратор: назначения — данные экземпляра, пункт меню встаёт после
+     * «ЖД Вагонов» сам.
+     */
+    id: "109_product_warehouse",
+    statements: [
+      `create table if not exists product_warehouse_items (
+        id char(36) not null primary key,
+        product_brand varchar(120) not null,
+        normative_document varchar(255) null,
+        stock_pieces int unsigned not null,
+        reserved_pieces int unsigned not null default 0,
+        release_date date not null,
+        chamotte varchar(16) not null,
+        mechanical_damage varchar(16) not null,
+        has_meltdowns tinyint(1) not null,
+        mechanical_strength decimal(7,2) null,
+        pieces_per_pallet int unsigned null,
+        pallet_weight decimal(6,3) null,
+        created_by_user_id varchar(120) not null,
+        created_by_display_name varchar(255) not null,
+        created_at timestamp(3) not null default current_timestamp(3),
+        updated_by_user_id varchar(120) not null,
+        updated_by_display_name varchar(255) not null,
+        updated_at timestamp(3) not null default current_timestamp(3),
+        key idx_product_warehouse_items_release (release_date),
+        constraint chk_product_warehouse_item_reserved check (reserved_pieces <= stock_pieces)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `create table if not exists product_warehouse_companies (
+        id char(36) not null primary key,
+        name varchar(255) not null,
+        name_key varchar(255) not null,
+        created_by_user_id varchar(120) not null,
+        created_by_display_name varchar(255) not null,
+        created_at timestamp(3) not null default current_timestamp(3),
+        unique key uniq_product_warehouse_company_name (name_key)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `create table if not exists product_warehouse_reservations (
+        id char(36) not null primary key,
+        item_id char(36) not null,
+        company_id char(36) not null,
+        quantity_pieces int unsigned not null,
+        shipped_pieces int unsigned not null default 0,
+        status varchar(24) not null,
+        request_number varchar(100) null,
+        desired_shipment_date date null,
+        is_urgent tinyint(1) not null default 0,
+        comment varchar(1000) null,
+        requested_by_user_id varchar(120) not null,
+        requested_by_display_name varchar(255) not null,
+        requested_at timestamp(3) not null default current_timestamp(3),
+        submitted_at timestamp(3) not null default current_timestamp(3),
+        resubmitted_at timestamp(3) null,
+        decided_by_user_id varchar(120) null,
+        decided_by_display_name varchar(255) null,
+        decided_at timestamp(3) null,
+        decision_comment varchar(1000) null,
+        cancel_requested_by_user_id varchar(120) null,
+        cancel_requested_by_display_name varchar(255) null,
+        cancel_requested_at timestamp(3) null,
+        cancel_request_comment varchar(1000) null,
+        closed_by_user_id varchar(120) null,
+        closed_by_display_name varchar(255) null,
+        closed_at timestamp(3) null,
+        key idx_product_warehouse_reservations_item (item_id, status),
+        key idx_product_warehouse_reservations_company (company_id),
+        key idx_product_warehouse_reservations_requester (requested_by_user_id),
+        constraint fk_product_warehouse_reservation_item
+          foreign key (item_id) references product_warehouse_items (id) on delete restrict,
+        constraint fk_product_warehouse_reservation_company
+          foreign key (company_id) references product_warehouse_companies (id) on delete restrict,
+        constraint chk_product_warehouse_reservation_status
+          check (status in ('pending', 'confirmed', 'partially_shipped', 'rejected', 'closed', 'cancelled')),
+        constraint chk_product_warehouse_reservation_quantity
+          check (quantity_pieces > 0 and shipped_pieces <= quantity_pieces)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      `create table if not exists product_warehouse_movements (
+        id char(36) not null primary key,
+        item_id char(36) not null,
+        kind varchar(16) not null,
+        change_pieces int not null,
+        stock_after_pieces int unsigned not null,
+        reservation_id char(36) null,
+        company_id char(36) null,
+        reservation_remaining_pieces int unsigned null,
+        document_number varchar(100) null,
+        document_date date null,
+        comment varchar(1000) null,
+        product_brand varchar(120) not null,
+        normative_document varchar(255) null,
+        release_date date not null,
+        created_by_user_id varchar(120) not null,
+        created_by_display_name varchar(255) not null,
+        created_at timestamp(3) not null default current_timestamp(3),
+        key idx_product_warehouse_movements_item (item_id, created_at),
+        key idx_product_warehouse_movements_created (created_at),
+        key idx_product_warehouse_movements_reservation (reservation_id),
+        constraint fk_product_warehouse_movement_item
+          foreign key (item_id) references product_warehouse_items (id) on delete restrict,
+        constraint fk_product_warehouse_movement_reservation
+          foreign key (reservation_id) references product_warehouse_reservations (id) on delete restrict,
+        constraint fk_product_warehouse_movement_company
+          foreign key (company_id) references product_warehouse_companies (id) on delete restrict,
+        constraint chk_product_warehouse_movement_kind
+          check (kind in ('receipt', 'shipment', 'correction')),
+        constraint chk_product_warehouse_movement_change check (change_pieces <> 0)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+    ],
+  },
 ];
 
 function removePositionJsonValue(

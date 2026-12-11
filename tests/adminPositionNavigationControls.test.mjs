@@ -222,6 +222,7 @@ test("delegated manager edits working tabs and combines railway roles without lo
       directorAssignmentAccess: "none",
       boardAssignmentAccess: "create",
       railwayWagonAccess: ["sales", "carrier"],
+      productWarehouseAccess: "none",
       showOverviewVisitors: true,
     });
 

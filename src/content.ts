@@ -16,6 +16,7 @@ import {
   type RailwayWagonAccess,
   type RailwayWagonAccessLevel,
 } from "./contracts/railwayWagons.js";
+import { productWarehouseAccessOptions } from "./contracts/productWarehouse.js";
 
 export type NavigationItem = {
   id: AccountNavigationItem;
@@ -98,6 +99,10 @@ export const navigationAccessLevels: Partial<Record<AccountNavigationItem, {
   "business.railway_wagons": {
     title: "Роли в разделе",
     options: railwayWagonAccessOptions,
+  },
+  "business.product_warehouse": {
+    title: "Роли в разделе",
+    options: productWarehouseAccessOptions,
   },
   // Задача 153: уровень вкладки каждого контура инициатив, подписи — из описателя контура.
   ...Object.fromEntries(initiativeContourIds.map((contourId) => [
@@ -267,6 +272,12 @@ export const navigationItemsByAccountType: Record<AccountType, NavigationItem[]>
       id: "business.railway_wagons",
       label: "ЖД Вагоны",
       description: "Заявки на вагоны и движение по маршруту",
+      state: "active",
+    },
+    {
+      id: "business.product_warehouse",
+      label: "Оперативный складской учёт",
+      description: "Остатки готовой продукции, брони и движение по складу",
       state: "active",
     },
     {

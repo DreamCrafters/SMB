@@ -31,6 +31,7 @@ test("position form edits working tabs while admin rights are managed separately
       "business.manager_initiatives",
       "business.warehouse_1c",
       "business.railway_wagons",
+      "business.product_warehouse",
       "business.settings",
       "business.user_actions",
       "business.dispatcher_form",
@@ -100,7 +101,12 @@ test("position form edits working tabs while admin rights are managed separately
   // Режимы и уровни рабочих вкладок описаны одним каталогом.
   assert.deepEqual(
     Object.keys(navigationAccessLevels),
-    ["business.assignments", "business.director_assignments", "business.board_assignments", "business.railway_wagons", "business.collegium_initiatives", "business.manager_initiatives"],
+    ["business.assignments", "business.director_assignments", "business.board_assignments", "business.railway_wagons", "business.product_warehouse", "business.collegium_initiatives", "business.manager_initiatives"],
+  );
+  // Задача 161: роли «Оперативного складского учёта» совмещаются, как у «ЖД Вагонов».
+  assert.deepEqual(
+    navigationAccessLevels["business.product_warehouse"].options.map(({ id }) => id),
+    ["view", "output", "sales", "director", "warehouse"],
   );
   // Задача 146: the director registry tab is either read-only or full control.
   assert.deepEqual(

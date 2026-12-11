@@ -159,6 +159,7 @@ const moduleApi: ReadonlyArray<{ prefixes: readonly string[]; sections: readonly
   { prefixes: ["/api/laboratory/", "/api/refractory-", "/api/production-plans", "/api/production-brands"], sections: [...productionSections, ...dispatcherSections] },
   { prefixes: ["/api/railway-"], sections: ["business.railway_wagons"] },
   { prefixes: ["/api/warehouse-1c", "/api/upload-report"], sections: ["business.warehouse_1c"] },
+  { prefixes: ["/api/product-warehouse"], sections: ["business.product_warehouse"] },
 ];
 
 /**

@@ -14,6 +14,7 @@ export const notificationTypes = [
   "collegium_assignments",
   "collegium_initiatives",
   "manager_initiatives",
+  "product_warehouse",
 ] as const;
 
 export type NotificationType = (typeof notificationTypes)[number];

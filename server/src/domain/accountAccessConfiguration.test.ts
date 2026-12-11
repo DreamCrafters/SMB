@@ -6,6 +6,7 @@ import {
   isNavigationAccessLevel,
   navigationItemsByAccountType,
   readBoardAssignmentAccess,
+  readProductWarehouseAccess,
   readRailwayWagonAccess,
   readRawMaterialWarehouseReviewAccess,
   resolveCapabilitiesForPosition,
@@ -165,6 +166,50 @@ test("railway access accepts legacy levels and only nonempty unique role sets", 
     railwayWagonAccess: ["sales", "carrier"],
   }), []);
   assert.equal(readRailwayWagonAccess(["business.manage_railway_wagon_orders"], []), "none");
+});
+
+test("product warehouse roles are granted by the level of the tab and read back from capabilities (задача 161)", () => {
+  const base = {
+    collegiumInitiativeAccess: "none",
+    managerInitiativeAccess: "none",
+    directorAssignmentAccess: "none",
+  } as const;
+  // A bare tab is view only.
+  assert.deepEqual(
+    resolveCapabilitiesForPosition("custom", ["business.product_warehouse"], "none", base),
+    ["business.view_product_warehouse"],
+  );
+  const capabilities = resolveCapabilitiesForPosition("custom", ["business.product_warehouse"], "none", {
+    ...base,
+    productWarehouseAccess: ["sales", "warehouse"],
+  });
+  assert.deepEqual(capabilities, [
+    "business.view_product_warehouse",
+    "business.reserve_product_warehouse",
+    "business.process_product_warehouse_reservations",
+  ]);
+  assert.deepEqual(readProductWarehouseAccess(capabilities, ["business.product_warehouse"]), ["sales", "warehouse"]);
+  assert.equal(readProductWarehouseAccess(["business.view_product_warehouse", "business.enter_product_warehouse_output"], ["business.product_warehouse"]), "output");
+  assert.equal(readProductWarehouseAccess(["business.view_product_warehouse"], ["business.product_warehouse"]), "view");
+  // Without the tab the roles give nothing.
+  assert.equal(readProductWarehouseAccess(capabilities, []), "none");
+  assert.deepEqual(resolveCapabilitiesForPosition("custom", [], "none", { ...base, productWarehouseAccess: ["output"] }), []);
+
+  assert.equal(isNavigationAccessLevel("business.product_warehouse", ["output", "warehouse"]), true);
+  assert.equal(isNavigationAccessLevel("business.product_warehouse", "director"), true);
+  assert.equal(isNavigationAccessLevel("business.product_warehouse", "none"), false);
+  assert.equal(isNavigationAccessLevel("business.product_warehouse", ["keeper"]), false);
+  assert.deepEqual(new Set(resolveMaximumCapabilitiesForNavigation("business.product_warehouse")), new Set([
+    "business.view_product_warehouse",
+    "business.enter_product_warehouse_output",
+    "business.reserve_product_warehouse",
+    "business.reserve_product_warehouse_all",
+    "business.process_product_warehouse_reservations",
+  ]));
+  assert.deepEqual(resolveCapabilitiesForNavigationLevel("business.product_warehouse", "warehouse"), [
+    "business.view_product_warehouse",
+    "business.process_product_warehouse_reservations",
+  ]);
 });
 
 test("executive positions use the business owner workspace", () => {

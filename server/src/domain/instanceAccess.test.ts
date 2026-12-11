@@ -96,6 +96,22 @@ test("the dispatcher equipment right of «Учётные записи» exists o
   assert.equal(isInstanceApiPath(["business.dispatcher_form"], "/api/dispatcher/equipment/x"), true);
 });
 
+test("the product warehouse exists only in an instance that lists its section (задача 161)", () => {
+  const roles: AccountCapability[] = [
+    "business.view_product_warehouse",
+    "business.enter_product_warehouse_output",
+    "business.reserve_product_warehouse",
+    "business.reserve_product_warehouse_all",
+    "business.process_product_warehouse_reservations",
+  ];
+  assert.deepEqual(filterInstanceCapabilities(foundation, roles), []);
+  assert.deepEqual(filterInstanceCapabilities(["business.product_warehouse"], roles), roles);
+  assert.equal(isInstanceApiPath(foundation, "/api/product-warehouse"), false);
+  assert.equal(isInstanceApiPath(foundation, "/api/product-warehouse/reservations/x/shipments"), false);
+  assert.equal(isInstanceApiPath(["business.product_warehouse"], "/api/product-warehouse/items"), true);
+  assert.equal(isInstanceApiPath(undefined, "/api/product-warehouse"), true);
+});
+
 test("a session profile passes the instance gate without touching the stored one", () => {
   const profile = { userId: "u", displayName: "u", accountType: "business_owner", receivedAt: "2026-11-12T00:00:00Z", activeAccess: {
     accountId: "a", accountType: "business_owner", position: "board_chair", positionDisplayName: "Председатель", displayName: "u", scope: { kind: "organization" }, issuedAt: "2026-11-12T00:00:00Z",
@@ -128,7 +144,9 @@ test("the menu order of an instance is its own complete sequence; absent section
 
 test("message types and the NMOU board meeting reminder follow the instance", () => {
   assert.deepEqual(readInstanceNotificationTypes(foundation).map(({ id }) => id), ["board_assignments", "general_director_assignments", "collegium_assignments"]);
-  assert.equal(readInstanceNotificationTypes(undefined).length, 13);
+  assert.equal(readInstanceNotificationTypes(undefined).length, 14);
+  // The product warehouse type lives only where its section is (задача 161).
+  assert.deepEqual(readInstanceNotificationTypes(["business.product_warehouse"]).map(({ id }) => id), ["product_warehouse"]);
   assert.deepEqual(readInstanceNotificationTypes(["business.dispatcher_form"]).map(({ id }) => id), ["incidents", "visitors", "equipment_reports", "production_reports"]);
   const reminder = { position: "general_director", today: "2026-11-05" } as const;
   assert.match(buildGeneralDirectorBoardMeetingReminder(reminder) ?? "", /15 число/u);

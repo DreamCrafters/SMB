@@ -69,6 +69,36 @@ export async function sendEmployeeAssignmentReviewNotification({
   });
 }
 
+/**
+ * Сообщение конкретным пользователям: адресаты по-прежнему проходят разрешение
+ * должности и свои каналы этого типа, а список выбирает сервер по данным БД.
+ */
+export async function sendUserNotification({
+  repository,
+  emailService,
+  maxService,
+  notificationType,
+  userIds,
+  notification,
+}: DeliveryDependencies & {
+  notificationType: NotificationType;
+  userIds: readonly string[];
+  notification: { subject: string; text: string };
+}) {
+  const users = new Set(userIds);
+  if (users.size === 0) return;
+  const recipients = (await repository.listDeliveryRecipients(notificationType))
+    .filter(({ userId }) => users.has(userId));
+
+  await deliverTextNotification({
+    emailService,
+    maxService,
+    recipients,
+    subject: notification.subject,
+    text: notification.text,
+  });
+}
+
 export async function sendOverdueBoardAssignmentNotification({
   repository,
   emailService,

@@ -1,5 +1,6 @@
 import { assignmentInboxNavigationItem, assignmentInboxSourceOptions, assignmentRegistries, directorAssignmentAccessOptions } from "../contracts/directorAssignments.js";
 import { collegiumInitiativeAccessOptions, initiativeContours, initiativeNavigationItems } from "../contracts/collegiumInitiatives.js";
+import { productWarehouseAccessOptions, productWarehouseNavigationItem } from "../contracts/productWarehouse.js";
 import type { PositionNavigationAccessChange } from "../repositories/accountsRepository.js";
 import { isNavigationAccessLevel, nonAdminNavigationItems, type NavigationAccessLevel } from "./accountAccessConfiguration.js";
 import type { AuditEventDraft } from "./audit.js";
@@ -37,6 +38,7 @@ export function readNavigationAccessLevelLabel(
     "business.railway_wagons:carrier": "Сотрудник по работе с РЖД",
     "business.railway_wagons:logistics": "Директор по логистике",
     "business.railway_wagons:dispatcher": "Диспетчер",
+    ...Object.fromEntries(productWarehouseAccessOptions.map(({ id, label }) => [`${productWarehouseNavigationItem}:${id}`, label])),
     ...Object.fromEntries(assignmentInboxSourceOptions.map(({ id, label }) => [`${assignmentInboxNavigationItem}:${id}`, label])),
     ...Object.fromEntries(directorAssignmentAccessOptions.map(({ id, label }) => [`${assignmentRegistries.director.navigationItem}:${id}`, label])),
     ...Object.fromEntries(initiativeNavigationItems.flatMap((initiativeItem) => collegiumInitiativeAccessOptions.map(({ id, label }) => [`${initiativeItem}:${id}`, label]))),
@@ -70,6 +72,7 @@ export function readNavigationItemLabel(item: AccountNavigationItem) {
     "business.personnel": "Сотрудники",
     "business.warehouse_1c": "Склад 1С",
     "business.railway_wagons": "ЖД Вагоны",
+    "business.product_warehouse": "Оперативный складской учёт",
     "business.settings": "Настройки",
     "business.dispatcher_form": "Форма",
   };

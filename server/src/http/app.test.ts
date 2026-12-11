@@ -7,6 +7,18 @@ import {
   type DispatcherEquipmentRepository,
 } from "../repositories/dispatcherEquipmentRepository.js";
 import { dispatcherEquipmentKey, type DispatcherEquipmentItem } from "../contracts/dispatcherEquipment.js";
+import {
+  ProductWarehouseConflictError,
+  ProductWarehouseForbiddenError,
+  ProductWarehouseItemNotFoundError,
+  type ProductWarehouseRepository,
+} from "../repositories/productWarehouseRepository.js";
+import type {
+  ProductWarehouseItem,
+  ProductWarehouseMovement,
+  ProductWarehouseReservation,
+  ProductWarehouseResponse,
+} from "../contracts/productWarehouse.js";
 import type { TableLayout } from "../contracts/tableLayouts.js";
 import { once } from "node:events";
 import assert from "node:assert/strict";
@@ -17735,7 +17747,7 @@ test("another organization's instance has no NMOU sections in profiles, catalogs
     const { profile } = await (await fetch(`${baseUrl}/api/access/profile`, { headers: owner })).json() as { profile: ServerUserProfile };
     assert.ok(profile.activeAccess.navigationItems.includes("business.overview"));
     const admin = { "X-SMB-Dev-Session": await createDevSession(baseUrl, "admin") };
-    assert.equal((await (await fetch(`${baseUrl}/api/navigation-order`, { headers: admin })).json() as { navigationOrder: string[] }).navigationOrder.length, 25);
+    assert.equal((await (await fetch(`${baseUrl}/api/navigation-order`, { headers: admin })).json() as { navigationOrder: string[] }).navigationOrder.length, 26);
     assert.equal((await (await fetch(`${baseUrl}/api/admin/database`, { headers: admin })).json() as { tables: unknown[] }).tables.length, 1);
     const adminProfile = await (await fetch(`${baseUrl}/api/access/profile`, { headers: admin })).json() as { profile: ServerUserProfile };
     assert.ok(adminProfile.profile.activeAccess.capabilities.includes("platform.manage_incident_locations"));
@@ -17914,4 +17926,309 @@ test("access profile adds the section of the contour where the account holds a t
   const survived = await readItems({ collegium: holdsRole("collegium", true), managers: holdsRole("managers") });
   assert.ok(survived.includes("business.manager_initiatives"));
   assert.ok(!(await readItems({ managers: holdsRole("collegium") })).includes("business.manager_initiatives"));
+});
+
+
+test("product warehouse: roles of the regulation gate output, reservations and warehouse actions; changes are audited in their transaction and notify after it (задача 161)", async () => {
+  const sessionProfile = (userId: string, capabilities: ServerUserProfile["activeAccess"]["capabilities"], navigationItems: ServerUserProfile["activeAccess"]["navigationItems"] = ["business.product_warehouse"]): ServerUserProfile => {
+    const profile = buildProductionProfile("business_owner");
+    return {
+      ...profile,
+      userId,
+      displayName: `Сотрудник ${userId}`,
+      activeAccess: { ...profile.activeAccess, accountId: `access-${userId}`, capabilities, navigationItems },
+    };
+  };
+  const view = "business.view_product_warehouse" as const;
+  const profiles = new Map<string, ServerUserProfile>([
+    ["viewer", sessionProfile("viewer", [view])],
+    ["otk", sessionProfile("otk", [view, "business.enter_product_warehouse_output"])],
+    ["sales", sessionProfile("sales", [view, "business.reserve_product_warehouse"])],
+    ["director", sessionProfile("director", [view, "business.reserve_product_warehouse_all"])],
+    ["store", sessionProfile("store", [view, "business.process_product_warehouse_reservations"])],
+    ["stranger", sessionProfile("stranger", [], ["business.settings"])],
+  ]);
+  const authService: AuthSessionService = {
+    async login() { return { ok: false }; },
+    async readSession(sessionId) {
+      const profile = profiles.get(sessionId);
+      return profile === undefined ? undefined : { sessionId, expiresAt: "2099-01-01T00:00:00.000Z", profile };
+    },
+    async deleteSession() {},
+  };
+
+  const item: ProductWarehouseItem = {
+    id: "item-1", productBrand: "ШСУ-35", normativeDocument: "ГОСТ 390-96", stockPieces: 100,
+    reservedPieces: 0, pendingPieces: 0, availablePieces: 100, releaseDate: "2026-12-01", chamotte: "ШГР-35",
+    mechanicalDamage: "Нет", hasMeltdowns: false, mechanicalStrength: "35", piecesPerPallet: 240,
+    palletWeight: "1.25", createdByDisplayName: "ОТК", createdAt: "2026-12-09T08:00:00.000Z",
+    updatedByDisplayName: "ОТК", updatedAt: "2026-12-09T08:00:00.000Z",
+  };
+  const reservation: ProductWarehouseReservation = {
+    id: "reservation-1", itemId: "item-1", companyId: "company-1", companyName: "ООО «Огнеупор»",
+    productBrand: "ШСУ-35", normativeDocument: "ГОСТ 390-96", releaseDate: "2026-12-01", quantityPieces: 40,
+    shippedPieces: 0, remainingPieces: 40, status: "pending", requestNumber: "З-17", desiredShipmentDate: null,
+    isUrgent: true, comment: "", isOwn: true, requestedByDisplayName: "Менеджер",
+    requestedAt: "2026-12-09T08:00:00.000Z", submittedAt: "2026-12-09T08:00:00.000Z", isResubmitted: false,
+    decidedByDisplayName: null, decidedAt: null, decisionComment: "", cancelRequestedByDisplayName: null,
+    cancelRequestedAt: null, cancelRequestComment: "", closedByDisplayName: null, closedAt: null,
+  };
+  const movement: ProductWarehouseMovement = {
+    id: "movement-1", itemId: "item-1", kind: "shipment", changePieces: -10, stockAfterPieces: 90,
+    reservationId: "reservation-1", companyName: "ООО «Огнеупор»", reservationRemainingPieces: 30,
+    documentNumber: "ТН-1", documentDate: "2026-12-09", comment: "", productBrand: "ШСУ-35",
+    normativeDocument: "ГОСТ 390-96", releaseDate: "2026-12-01", createdByDisplayName: "Кладовщик",
+    createdAt: "2026-12-09T09:00:00.000Z",
+  };
+  const record = (patch: Partial<ProductWarehouseReservation> = {}) => ({
+    reservation: { ...reservation, ...patch },
+    requestedByUserId: "sales",
+  });
+  let inTransaction = false;
+  let auditFails = false;
+  const calls: string[] = [];
+  const audited: string[] = [];
+  const sent: string[] = [];
+  const inside = (call: string) => {
+    assert.equal(inTransaction, true, call);
+    calls.push(call);
+  };
+  const repository: ProductWarehouseRepository = {
+    async read(viewer) {
+      calls.push(`read:${viewer.userId}:${viewer.dealsVisibility}`);
+      return { items: [item], reservations: [reservation], companies: [{ id: "company-1", name: "ООО «Огнеупор»" }], movements: [movement] };
+    },
+    async listBrandOptions() { return [{ name: "ШСУ-35", normativeDocument: "ГОСТ 390-96" }]; },
+    async listWarehouseUserIds() { return ["store"]; },
+    async createItem({ item: created, stockPieces, actor }) {
+      inside(`create:${created.productBrand}:${stockPieces}:${actor.userId}`);
+      return { item: { ...item, id: "item-2", productBrand: created.productBrand }, movement: { ...movement, kind: "receipt" } };
+    },
+    async updateItem({ id, item: next }) {
+      if (id === "missing") throw new ProductWarehouseItemNotFoundError();
+      if (next.productBrand !== item.productBrand) throw new ProductWarehouseConflictError("Марку, норматив и дату выпуска нельзя менять.");
+      inside(`update:${id}:${next.mechanicalDamage}`);
+      return { before: item, after: { ...item, mechanicalDamage: next.mechanicalDamage } };
+    },
+    async correctStock({ id, correction }) {
+      if (correction.changePieces < -60) throw new ProductWarehouseConflictError("Остаток не может стать меньше забронированного: 40 шт.");
+      inside(`correct:${id}:${correction.changePieces}:${correction.comment}`);
+      return { item, movement: { ...movement, kind: "correction", changePieces: correction.changePieces } };
+    },
+    async createReservations({ request, actor }) {
+      inside(`reserve:${request.lines.map((line) => `${line.itemId}=${line.quantityPieces}`).join(",")}:${request.companyName}:${actor.userId}`);
+      return { records: [record()], isNewCompany: true };
+    },
+    async resubmitReservation({ id, resubmission }) {
+      inside(`resubmit:${id}:${resubmission.quantityPieces}`);
+      return { previousDecisionComment: "мало", record: record({ isResubmitted: true }), isNewCompany: false };
+    },
+    async cancelReservation({ id, actor }) {
+      if (actor.userId !== "sales") throw new ProductWarehouseForbiddenError("Отозвать или отменить можно только свою заявку.");
+      inside(`cancel:${id}`);
+      return { record: record({ status: "confirmed", cancelRequestedAt: "2026-12-09T10:00:00.000Z" }), outcome: "cancel_requested" };
+    },
+    async decideReservation({ id, decision, comment }) {
+      inside(`decide:${id}:${decision}:${comment ?? ""}`);
+      return record({ status: decision === "confirm" ? "confirmed" : "rejected", decisionComment: comment ?? "" });
+    },
+    async decideCancellation({ id, decision, comment }) {
+      inside(`cancellation:${id}:${decision}:${comment ?? ""}`);
+      return decision === "confirm"
+        ? record({ status: "cancelled" })
+        : record({ status: "confirmed", decisionComment: comment ?? "" });
+    },
+    async shipReservation({ id, shipment }) {
+      inside(`ship:${id}:${shipment.quantityPieces}:${shipment.documentNumber}`);
+      return { record: record({ status: "partially_shipped", shippedPieces: 10, remainingPieces: 30 }), movement };
+    },
+  };
+  const notificationSettings = {
+    async listDeliveryRecipients(type: string) {
+      assert.equal(type, "product_warehouse");
+      return [
+        { userId: "store", position: "storekeeper", email: "store@example.com" },
+        { userId: "sales", position: "sales", maxUserId: "701" },
+        { userId: "viewer", position: "viewer", email: "viewer@example.com" },
+      ];
+    },
+  } as unknown as NotificationSettingsRepository;
+  const emailNotificationService = {
+    async sendTextNotification(recipients: readonly string[], subject: string) {
+      assert.equal(inTransaction, false, "notifications go after the commit");
+      if (recipients.length > 0) sent.push(`email:${recipients.join(",")}:${subject}`);
+    },
+    async sendDispatcherSubmissionNotification() {},
+    async sendEquipmentReportNotification() {},
+    async sendRefractoryReportNotification() {},
+  } satisfies EmailNotificationService;
+  const maxNotificationService = {
+    async sendTextNotification(recipients: readonly string[], text: string) {
+      if (recipients.length > 0) sent.push(`max:${recipients.join(",")}:${text.split("\n")[0]}`);
+    },
+    async sendDispatcherSubmissionNotification() {},
+    async sendEquipmentReportNotification() {},
+    async sendRefractoryReportNotification() {},
+  } satisfies MaxNotificationService;
+  const server = createApiServer({
+    config: productionConfig, dispatcherSubmissions, referenceDataSource: emptyReferenceDataSource, authService,
+    productWarehouse: repository,
+    notificationSettings,
+    emailNotificationService,
+    maxNotificationService,
+    productionBrands: {
+      async list() { return ["ШСУ-35"]; },
+      async resolveReferences(references) {
+        const missing = references.find((reference) => reference.label.toLocaleLowerCase("ru-RU") !== "шсу-35");
+        return missing === undefined
+          ? { ok: true, references: references.map((reference) => ({ ...reference, label: "ШСУ-35" })) }
+          : { ok: false, missing };
+      },
+    },
+    audit: {
+      async record(event) {
+        assert.equal(inTransaction, true);
+        if (auditFails) throw new Error("audit unavailable");
+        audited.push(`${event.action}:${event.targetId}`);
+      },
+      async listReport() { throw new Error("unused"); },
+    },
+    databaseTransaction: {
+      async run(operation) {
+        inTransaction = true;
+        try { return await operation(); } finally { inTransaction = false; }
+      },
+    },
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/product-warehouse`;
+  const send = (session: string | undefined, path: string, method = "GET", body?: unknown) => fetch(`${baseUrl}${path}`, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      ...(session === undefined ? {} : { Cookie: `${productionConfig.session.cookieName}=${session}` }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const characteristics = {
+    productBrand: "шсу-35", normativeDocument: "ГОСТ 390-96", releaseDate: "2026-12-01",
+    chamotte: "ШГР-35", mechanicalDamage: "Нет", hasMeltdowns: false, mechanicalStrength: "35",
+    piecesPerPallet: "240", palletWeight: "1,25",
+  };
+  const output = { ...characteristics, stockPieces: "100" };
+  const reservationRequest = { companyName: "ООО «Огнеупор»", isUrgent: true, lines: [{ itemId: "item-1", quantityPieces: "40" }] };
+  const shipment = { quantityPieces: "10", documentNumber: "ТН-1", documentDate: "2026-12-09", comment: "" };
+  try {
+    assert.equal((await send(undefined, "")).status, 401);
+    assert.equal((await send("stranger", "")).status, 403);
+
+    const viewerBody = await (await send("viewer", "")).json() as ProductWarehouseResponse;
+    assert.deepEqual([viewerBody.roles, viewerBody.dealsVisibility, viewerBody.brandOptions], [[], "all", []]);
+    assert.equal(viewerBody.movements[0]?.id, "movement-1");
+    assert.ok(calls.includes("read:viewer:all"));
+    for (const [path, method, body] of [
+      ["/items", "POST", output],
+      ["/items/item-1", "PATCH", characteristics],
+      ["/items/item-1/corrections", "POST", { changePieces: "-1", comment: "бой" }],
+      ["/reservations", "POST", reservationRequest],
+      ["/reservations/reservation-1/resubmit", "POST", { companyName: "ООО", quantityPieces: "1" }],
+      ["/reservations/reservation-1/cancel", "POST", {}],
+      ["/reservations/reservation-1/decision", "POST", { decision: "confirm" }],
+      ["/reservations/reservation-1/cancellation", "POST", { decision: "confirm" }],
+      ["/reservations/reservation-1/shipments", "POST", shipment],
+    ] as const) {
+      assert.equal((await send("viewer", path, method, body)).status, 403, `${method} ${path}`);
+    }
+    assert.equal((await send("viewer", "", "POST", {})).status, 405);
+    assert.equal((await send("viewer", "/items", "GET")).status, 405);
+    assert.equal((await send("viewer", "/items/item-1", "DELETE")).status, 405);
+    assert.equal((await send("viewer", "/reservations/reservation-1/ship", "POST", {})).status, 404);
+    assert.equal((await send("viewer", "/unknown")).status, 404);
+
+    // ОТК: output with its quantity, characteristics, corrections.
+    const otkState = await (await send("otk", "")).json() as ProductWarehouseResponse;
+    assert.deepEqual(otkState.roles, ["output"]);
+    assert.equal(otkState.brandOptions.length, 1);
+    assert.equal((await send("otk", "/items", "POST", { ...output, chamotte: "ШГР-40" })).status, 400);
+    assert.equal((await send("otk", "/items", "POST", characteristics)).status, 400);
+    const unknownBrand = await send("otk", "/items", "POST", { ...output, productBrand: "Нет такой" });
+    assert.equal(unknownBrand.status, 400);
+    assert.match(((await unknownBrand.json()) as { error: { message: string } }).error.message, /Журнал марок/u);
+    assert.equal((await send("otk", "/items", "POST", output)).status, 201);
+    // The brand is stored as the journal writes it, not as typed.
+    assert.ok(calls.includes("create:ШСУ-35:100:otk"));
+    assert.equal((await send("otk", "/items/item-1", "PATCH", output)).status, 400);
+    assert.equal((await send("otk", "/items/missing", "PATCH", characteristics)).status, 404);
+    assert.equal((await send("otk", "/items/item-1", "PATCH", { ...characteristics, mechanicalDamage: "Сколы" })).status, 200);
+    assert.equal((await send("otk", "/items/item-1/corrections", "POST", { changePieces: "-5", comment: " " })).status, 400);
+    assert.equal((await send("otk", "/items/item-1/corrections", "POST", { changePieces: "-61", comment: "бой" })).status, 409);
+    assert.equal((await send("otk", "/items/item-1/corrections", "POST", { changePieces: "-5", comment: "бой" })).status, 200);
+    assert.equal((await send("otk", "/reservations", "POST", reservationRequest)).status, 403);
+
+    // A sales manager alone sees own deals; the warehouse is notified of a new request after the commit.
+    const salesState = await (await send("sales", "")).json() as ProductWarehouseResponse;
+    assert.equal(salesState.dealsVisibility, "own");
+    assert.ok(calls.includes("read:sales:own"));
+    assert.equal((await send("sales", "/reservations", "POST", { ...reservationRequest, companyName: " " })).status, 400);
+    assert.equal((await send("sales", "/reservations", "POST", reservationRequest)).status, 201);
+    assert.ok(calls.includes("reserve:item-1=40:ООО «Огнеупор»:sales"));
+    assert.deepEqual(sent.splice(0), ["email:store@example.com:Новая заявка на бронирование — срочно: ООО «Огнеупор»"]);
+    assert.equal((await send("sales", "/reservations/reservation-1/decision", "POST", { decision: "confirm" })).status, 403);
+    assert.equal((await send("sales", "/items/item-1/corrections", "POST", { changePieces: "1", comment: "x" })).status, 403);
+
+    // The general director reserves too and sees every deal, but confirms nothing.
+    assert.equal((await (await send("director", "")).json() as ProductWarehouseResponse).dealsVisibility, "all");
+    assert.equal((await send("director", "/reservations", "POST", reservationRequest)).status, 201);
+    sent.splice(0);
+    assert.equal((await send("director", "/reservations/reservation-1/decision", "POST", { decision: "confirm" })).status, 403);
+    // Only the author cancels; the repository refuses another user.
+    assert.equal((await send("director", "/reservations/reservation-1/cancel", "POST", {})).status, 403);
+
+    // The warehouse confirms or rejects (with a comment); the author is notified.
+    assert.equal((await send("store", "/reservations", "POST", reservationRequest)).status, 403);
+    assert.equal((await send("store", "/reservations/reservation-1/decision", "POST", { decision: "reject" })).status, 400);
+    assert.equal((await send("store", "/reservations/reservation-1/decision", "POST", { decision: "reject", comment: "мало" })).status, 200);
+    assert.deepEqual(sent.splice(0), ["max:701:Склад отклонил заявку на бронирование. Исправьте её и при необходимости отправьте повторно."]);
+    assert.equal((await send("sales", "/reservations/reservation-1/resubmit", "POST", { companyName: "ООО", quantityPieces: "30" })).status, 200);
+    assert.deepEqual(sent.splice(0), ["email:store@example.com:Исправленная заявка на бронирование отправлена повторно — срочно: ООО «Огнеупор»"]);
+    assert.equal((await send("store", "/reservations/reservation-1/decision", "POST", { decision: "confirm" })).status, 200);
+    assert.deepEqual(sent.splice(0), ["max:701:Склад подтвердил бронь: количество забронировано за клиентом."]);
+    assert.equal((await send("store", "/reservations/reservation-1/shipments", "POST", { ...shipment, documentNumber: "" })).status, 400);
+    assert.equal((await send("store", "/reservations/reservation-1/shipments", "POST", shipment)).status, 200);
+    assert.ok(calls.includes("ship:reservation-1:10:ТН-1"));
+    assert.deepEqual(sent.splice(0), ["max:701:Склад отгрузил часть брони, остаток брони сохраняется за клиентом."]);
+    assert.equal((await send("sales", "/reservations/reservation-1/cancel", "POST", { comment: "перенос" })).status, 200);
+    assert.deepEqual(sent.splice(0), ["email:store@example.com:Запрошена отмена брони: ООО «Огнеупор»"]);
+    assert.equal((await send("store", "/reservations/reservation-1/cancellation", "POST", {})).status, 400);
+    assert.equal((await send("store", "/reservations/reservation-1/cancellation", "POST", { decision: "reject" })).status, 400);
+    assert.equal((await send("store", "/reservations/reservation-1/cancellation", "POST", { decision: "reject", comment: "загружено" })).status, 200);
+    assert.deepEqual(sent.splice(0), ["max:701:Склад не подтвердил отмену брони: бронь действует."]);
+    assert.equal((await send("store", "/reservations/reservation-1/cancellation", "POST", { decision: "confirm" })).status, 200);
+    assert.deepEqual(sent.splice(0), ["max:701:Склад подтвердил отмену брони, неотгруженное количество вернулось в доступный остаток."]);
+    assert.equal((await send("store", "/items/item-1/corrections", "POST", { changePieces: "+2", comment: "пересчёт" })).status, 200);
+
+    assert.deepEqual(audited, [
+      "product_warehouse.item_create:item-2",
+      "product_warehouse.item_update:item-1",
+      "product_warehouse.stock_correct:item-1",
+      "product_warehouse.reservation_create:reservation-1",
+      "product_warehouse.reservation_create:reservation-1",
+      "product_warehouse.reservation_reject:reservation-1",
+      "product_warehouse.reservation_resubmit:reservation-1",
+      "product_warehouse.reservation_confirm:reservation-1",
+      "product_warehouse.reservation_ship:reservation-1",
+      "product_warehouse.reservation_cancel_request:reservation-1",
+      "product_warehouse.reservation_cancel_decline:reservation-1",
+      "product_warehouse.reservation_cancel:reservation-1",
+      "product_warehouse.stock_correct:item-1",
+    ]);
+    // A failed audit write fails the change and sends nothing: both run in one transaction.
+    auditFails = true;
+    assert.equal((await send("store", "/reservations/reservation-1/shipments", "POST", shipment)).status, 500);
+    assert.deepEqual(sent, []);
+  } finally {
+    server.close();
+    await once(server, "close");
+  }
 });

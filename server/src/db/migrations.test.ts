@@ -69,6 +69,7 @@ const migrationsAfterRefractoryWagonLifecycle = [
   "106_manager_initiatives",
   "107_dispatcher_incident_locations",
   "108_dispatcher_equipment",
+  "109_product_warehouse",
 ] as const;
 
 test("laboratory migration creates results storage and the system position", async () => {

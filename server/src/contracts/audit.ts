@@ -130,6 +130,18 @@ export const auditEventActions = [
   "admin.incident_location_delete",
   "admin.dispatcher_equipment_create",
   "admin.dispatcher_equipment_delete",
+  "product_warehouse.item_create",
+  "product_warehouse.item_update",
+  "product_warehouse.stock_correct",
+  "product_warehouse.reservation_create",
+  "product_warehouse.reservation_resubmit",
+  "product_warehouse.reservation_withdraw",
+  "product_warehouse.reservation_cancel_request",
+  "product_warehouse.reservation_confirm",
+  "product_warehouse.reservation_reject",
+  "product_warehouse.reservation_cancel",
+  "product_warehouse.reservation_cancel_decline",
+  "product_warehouse.reservation_ship",
   "admin.position_delete",
 ] as const;
 
@@ -173,6 +185,8 @@ export const auditTargetTypes = [
   "table_layout",
   "incident_location",
   "dispatcher_equipment",
+  "product_warehouse_item",
+  "product_warehouse_reservation",
 ] as const;
 
 export type AuditTargetType = (typeof auditTargetTypes)[number];

@@ -19,6 +19,18 @@ import {
   railwayWagonRoles,
   type RailwayWagonAccess,
 } from "../contracts/railwayWagons.js";
+import {
+  isProductWarehouseAccess,
+  isProductWarehouseRole,
+  productWarehouseAccessLevels,
+  productWarehouseNavigationItem,
+  productWarehouseRoleCapabilities,
+  productWarehouseRoles,
+  productWarehouseViewCapability,
+  readProductWarehouseAccessRoles,
+  resolveProductWarehouseRoles,
+  type ProductWarehouseAccess,
+} from "../contracts/productWarehouse.js";
 import type {
   AccountCapability,
   AccountNavigationItem,
@@ -92,6 +104,7 @@ export const nonAdminNavigationItems: AccountNavigationItem[] = [
   "business.personnel",
   "business.warehouse_1c",
   "business.railway_wagons",
+  "business.product_warehouse",
   "business.settings",
   "business.dispatcher_form",
 ];
@@ -211,6 +224,8 @@ const capabilitiesByNavigationItem: Record<
   "business.personnel": ["business.manage_personnel"],
   "business.warehouse_1c": ["business.view_warehouse_1c"],
   "business.railway_wagons": ["business.view_railway_wagons"],
+  // Задача 161: вкладка даёт просмотр, роли внутри неё — уровнем должности.
+  "business.product_warehouse": [productWarehouseViewCapability],
   "business.settings": ["business.manage_notification_settings"],
   "business.dispatcher_form": [
     "business.submit_dispatcher_forms",
@@ -254,6 +269,8 @@ export type PositionAccessLevels = InitiativePositionAccess & {
   showOverviewVisitors?: boolean;
   canReviewRawMaterialWarehouse?: boolean;
   railwayWagonAccess?: RailwayWagonAccess;
+  /** Задача 161: роли «Оперативного склада»; без значения — просмотр, как у «ЖД Вагонов». */
+  productWarehouseAccess?: ProductWarehouseAccess;
 };
 
 export function resolveCapabilitiesForPosition(
@@ -267,6 +284,7 @@ export function resolveCapabilitiesForPosition(
     showOverviewVisitors = true,
     canReviewRawMaterialWarehouse = false,
     railwayWagonAccess = "view",
+    productWarehouseAccess = "view",
     ...initiativeAccess
   }: PositionAccessLevels,
 ) {
@@ -322,6 +340,13 @@ export function resolveCapabilitiesForPosition(
           (role) => railwayWagonRoleCapabilities[role] as AccountCapability,
         );
 
+  const productWarehouseCapabilities: AccountCapability[] =
+    !resolvedNavigationItems.includes(productWarehouseNavigationItem)
+      ? []
+      : readProductWarehouseAccessRoles(productWarehouseAccess).map(
+          (role) => productWarehouseRoleCapabilities[role],
+        );
+
   // Вкладка без уровня (голая галочка) остаётся просмотром; у каждого контура свой набор.
   const initiativeCapabilities: AccountCapability[] = initiativeContourIds.flatMap((contourId) => {
     const contour = initiativeContours[contourId];
@@ -338,6 +363,7 @@ export function resolveCapabilitiesForPosition(
     ...overviewVisitorsCapabilities,
     ...rawMaterialWarehouseCapabilities,
     ...railwayWagonCapabilities,
+    ...productWarehouseCapabilities,
     ...initiativeCapabilities,
   ]));
 }
@@ -357,6 +383,18 @@ export function readRailwayWagonAccess(
   return roles.length > 1 ? roles : roles[0] ?? "view";
 }
 
+/** Роли «Оперативного склада» читаются обратно из capability должности, как у «ЖД Вагонов». */
+export function readProductWarehouseAccess(
+  capabilities: readonly AccountCapability[],
+  navigationItems: readonly AccountNavigationItem[],
+): ProductWarehouseAccess {
+  if (!navigationItems.includes(productWarehouseNavigationItem)) {
+    return "none";
+  }
+  const roles = resolveProductWarehouseRoles(capabilities);
+  return roles.length > 1 ? roles : roles[0] ?? "view";
+}
+
 /**
  * Вкладки, внутри которых доступ делится на уровни. Галочка выдаёт саму вкладку,
  * уровень выбирается отдельно, поэтому один каталог нужен и форме должности, и
@@ -367,6 +405,7 @@ export const navigationAccessLevelsByItem = {
   "business.board_assignments": boardAssignmentAccessLevels,
   "business.director_assignments": directorAssignmentAccessLevels,
   "business.railway_wagons": railwayWagonAccessLevels,
+  "business.product_warehouse": productWarehouseAccessLevels,
   "business.collegium_initiatives": collegiumInitiativeAccessLevels,
   "business.manager_initiatives": collegiumInitiativeAccessLevels,
 } as const satisfies Partial<
@@ -376,7 +415,7 @@ export const navigationAccessLevelsByItem = {
 export type NavigationAccessLevelItem =
   keyof typeof navigationAccessLevelsByItem;
 
-export type NavigationAccessLevel = BoardAssignmentAccess | DirectorAssignmentAccess | RailwayWagonAccess | AssignmentInboxAccess | CollegiumInitiativeAccess;
+export type NavigationAccessLevel = BoardAssignmentAccess | DirectorAssignmentAccess | RailwayWagonAccess | ProductWarehouseAccess | AssignmentInboxAccess | CollegiumInitiativeAccess;
 
 export function hasNavigationAccessLevels(
   navigationItem: AccountNavigationItem,
@@ -390,6 +429,9 @@ export function isNavigationAccessLevel(
 ): value is NavigationAccessLevel {
   if (navigationItem === "business.railway_wagons") {
     return isRailwayWagonAccess(value);
+  }
+  if (navigationItem === productWarehouseNavigationItem) {
+    return isProductWarehouseAccess(value) && value !== "none";
   }
   if (navigationItem === assignmentInboxNavigationItem) {
     // Задача 131: the tab alone shows the registers the position controls; sources are optional.
@@ -443,6 +485,13 @@ export function resolveMaximumCapabilitiesForNavigation(
       ...base,
       ...railwayWagonRoles.map((role) => railwayWagonRoleCapabilities[role]),
     ])) as AccountCapability[];
+  }
+
+  if (navigationItem === productWarehouseNavigationItem) {
+    return Array.from(new Set([
+      ...base,
+      ...productWarehouseRoles.map((role) => productWarehouseRoleCapabilities[role]),
+    ]));
   }
 
   const maximumContour = readInitiativeContourByNavigationItem(navigationItem);
@@ -513,6 +562,12 @@ export function resolveCapabilitiesForNavigationLevel(
           ...base,
           railwayWagonRoleCapabilities[level],
         ])) as AccountCapability[]
+      : base;
+  }
+
+  if (navigationItem === productWarehouseNavigationItem) {
+    return isProductWarehouseRole(level)
+      ? Array.from(new Set([...base, productWarehouseRoleCapabilities[level]]))
       : base;
   }
 

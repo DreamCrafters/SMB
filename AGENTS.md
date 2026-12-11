@@ -26,6 +26,7 @@
 | Рассылки Email/MAX, контакты и разрешения уведомлений, отправка после сохранения | [notifications.md](docs/agent-instructions/notifications.md) |
 | ЖД Вагоны, заявки РЖД, согласование | [railway.md](docs/agent-instructions/railway.md) |
 | Склад/приёмник 1С, XLSX и остатки | [warehouse-1c.md](docs/agent-instructions/warehouse-1c.md) |
+| Оперативный складской учёт готовой продукции: выпуск ОТК, остатки, брони и их подтверждение складом, отгрузки, движение по складу | [product-warehouse.md](docs/agent-instructions/product-warehouse.md) |
 | Google Sheets: справочники и исторический импорт | [google-sheets.md](docs/agent-instructions/google-sheets.md) |
 | Локальный запуск, Vite/HMR, Docker/env, Jino/SSH, deploy, test/production, синхронизация БД | [operations.md](docs/agent-instructions/operations.md) |
 | Написание/изменение тестов, JSDOM/browser globals, проверки на Jino | [tests.md](docs/agent-instructions/tests.md) |

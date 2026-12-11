@@ -91,6 +91,10 @@ export const tableDefinitions = {
   "warehouse.sheet": defineTable("Исходный лист 1С", ["rowNumber"]),
   "warehouse.uploads": defineTable("Журнал приёма 1С", ["receivedAt", "file", "result", "summary"]),
   "warehouse.stock": defineTable("Остатки 1С", ["warehouse", "nomenclature", "openingBalance", "openingQuantity", "closingBalance", "closingQuantity"]),
+  "productWarehouse.items": defineTable("Оперативный складской учёт: остатки", ["select", "brand", "normative", "stock", "reserved", "pending", "available", "releaseDate", "chamotte", "damage", "meltdowns", "strength", "palletPieces", "palletWeight"]),
+  "productWarehouse.clients": defineTable("Оперативный складской учёт: бронирование", ["company", "pending", "reserved", "open", "nearestShipment", "managers", "lastRequestedAt"]),
+  "productWarehouse.reservations": defineTable("Оперативный складской учёт: брони", ["requestedAt", "company", "brand", "releaseDate", "quantity", "shipped", "remaining", "status", "desiredShipmentDate", "requestNumber", "requestedBy", "comment"]),
+  "productWarehouse.movements": defineTable("Оперативный складской учёт: движение по складу", ["createdAt", "kind", "brand", "releaseDate", "company", "change", "stockAfter", "reservationRemaining", "document", "createdBy", "comment"]),
 } as const;
 
 export type TableId = keyof typeof tableDefinitions;
@@ -124,6 +128,22 @@ export function getTableColumnWidth(tableId: TableId, columnId: string) {
     // Числовые колонки узкие, чтобы обе разницы — за месяц и накопленная за год — помещались
     // в окно 1280 px рядом с левым меню без прокрутки.
     const widths: Record<string, number> = { date: 110, brand: 190, dayPlan: 95, dayFact: 95, monthPlan: 130, monthFact: 105, deviation: 100, yearDeviation: 125 };
+    return widths[columnId] ?? tableLayoutLimits.defaultWidth;
+  }
+  if (tableId === "productWarehouse.items") {
+    const widths: Record<string, number> = { select: 130, brand: 160, normative: 150, stock: 100, reserved: 160, pending: 150, available: 110, releaseDate: 115, chamotte: 110, damage: 140, meltdowns: 100, strength: 150, palletPieces: 125, palletWeight: 120 };
+    return widths[columnId] ?? tableLayoutLimits.defaultWidth;
+  }
+  if (tableId === "productWarehouse.clients") {
+    const widths: Record<string, number> = { company: 240, pending: 170, reserved: 160, open: 110, nearestShipment: 150, managers: 200, lastRequestedAt: 160 };
+    return widths[columnId] ?? tableLayoutLimits.defaultWidth;
+  }
+  if (tableId === "productWarehouse.reservations") {
+    const widths: Record<string, number> = { requestedAt: 160, company: 200, brand: 160, releaseDate: 115, quantity: 130, shipped: 125, remaining: 140, status: 160, desiredShipmentDate: 140, requestNumber: 130, requestedBy: 170, comment: 240 };
+    return widths[columnId] ?? tableLayoutLimits.defaultWidth;
+  }
+  if (tableId === "productWarehouse.movements") {
+    const widths: Record<string, number> = { createdAt: 160, kind: 150, brand: 160, releaseDate: 115, company: 200, change: 120, stockAfter: 120, reservationRemaining: 140, document: 170, createdBy: 170, comment: 240 };
     return widths[columnId] ?? tableLayoutLimits.defaultWidth;
   }
   if (tableId === "refractory.catalog") {

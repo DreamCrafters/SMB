@@ -18,7 +18,8 @@ const usage = `Выдача рабочей вкладки должностям �
   --tab            рабочая вкладка, например business.manager_initiatives
   --positions      коды должностей через запятую
   --all-positions  все должности, кроме системного администратора
-  --level          уровень внутри вкладки; без него у должности сохраняется текущий
+  --level          уровень внутри вкладки; без него у должности сохраняется текущий.
+                   Совмещаемые роли — через запятую: --level output,warehouse
   --notification   разрешить этим должностям тип рассылки (личные каналы включает сам сотрудник)
   --disable        снять вкладку вместо выдачи
   --apply          выполнить; без него команда только показывает, что изменится
@@ -51,7 +52,11 @@ function readArguments(argv: string[]): { input: PositionAccessConsoleInput; app
   if ((positions === undefined) === !flags.has("--all-positions")) {
     throw new PositionAccessConsoleError("Укажите должности: либо --positions, либо --all-positions.");
   }
-  const accessLevel = values.get("--level");
+  const level = values.get("--level");
+  // Roles that combine («ЖД Вагоны», «Оперативный склад») are given as one comma list.
+  const accessLevel = level?.includes(",")
+    ? level.split(",").map((role) => role.trim()).filter((role) => role.length > 0)
+    : level;
   const notificationType = values.get("--notification");
 
   return {

@@ -322,8 +322,11 @@ test("product brand repository transfers every current reference before archivin
     sourceName: "ША-8",
     replacementId: "brand-2",
     replacementName: "ШБ-5",
-    updatedRecords: 9,
+    updatedRecords: 10,
   });
+  // Задача 161: позиции «Оперативного склада» тоже переходят на марку-замену.
+  const warehouseUpdate = queries.find(({ sql }) => /update product_warehouse_items/u.test(sql));
+  assert.deepEqual(warehouseUpdate?.parameters, ["ШБ-5", "ША-8"]);
   const dispatcherUpdate = queries.find(({ sql }) =>
     /update dispatcher_submissions/u.test(sql)
   );

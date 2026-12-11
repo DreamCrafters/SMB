@@ -8,6 +8,7 @@ import type {
   AccountType,
 } from "./accounts";
 import type { RailwayWagonAccess } from "./railwayWagons";
+import type { ProductWarehouseAccess } from "./productWarehouse";
 import type { CollegiumInitiativeAccess } from "./collegiumInitiatives";
 
 export type AdminAccountSummary = {
@@ -66,6 +67,8 @@ export type AdminPositionSummary = {
   capabilities: AccountCapability[];
   boardAssignmentAccess: BoardAssignmentAccess;
   railwayWagonAccess: RailwayWagonAccess;
+  /** Задача 161: роли «Оперативного склада»; нет поля — вкладки нет. */
+  productWarehouseAccess?: ProductWarehouseAccess;
   assignmentInboxAccess: AssignmentInboxAccess;
   collegiumInitiativeAccess: CollegiumInitiativeAccess;
   /** Задача 153: уровень вкладки второго контура инициатив (Управленцы). */
@@ -93,6 +96,7 @@ export type SaveAdminPositionRequest = {
   directorAssignmentAccess: DirectorAssignmentAccess;
   boardAssignmentAccess: BoardAssignmentAccess;
   railwayWagonAccess: RailwayWagonAccess;
+  productWarehouseAccess: ProductWarehouseAccess;
   collegiumInitiativeAccess: CollegiumInitiativeAccess;
   managerInitiativeAccess: CollegiumInitiativeAccess;
   showOverviewVisitors: boolean;
@@ -104,7 +108,7 @@ export type SetAdminPositionNavigationAccessRequest = {
   positionIds: AccountPosition[];
   enabled: boolean;
   /** Уровень внутри вкладки; без него у должности сохраняется текущий. */
-  accessLevel?: BoardAssignmentAccess | DirectorAssignmentAccess | RailwayWagonAccess | AssignmentInboxAccess | CollegiumInitiativeAccess;
+  accessLevel?: BoardAssignmentAccess | DirectorAssignmentAccess | RailwayWagonAccess | ProductWarehouseAccess | AssignmentInboxAccess | CollegiumInitiativeAccess;
 };
 
 /** Набор админских разделов должности; меняет только главный администратор. */

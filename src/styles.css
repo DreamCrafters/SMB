@@ -10604,3 +10604,334 @@ p {
     forced-color-adjust: none;
   }
 }
+
+/* Задача 161: «Оперативный складской учёт» — остатки, бронирование и движение по складу. */
+.product-warehouse-tabs {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  max-width: 760px;
+}
+
+.product-warehouse-tabs button {
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
+}
+
+.product-warehouse-roles,
+.product-warehouse-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.product-warehouse-notice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--density-2);
+  align-items: center;
+  justify-content: space-between;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--amber);
+  border-radius: var(--radius);
+  color: var(--amber);
+  background: var(--amber-soft);
+  font-weight: 800;
+}
+
+.product-warehouse-filters {
+  align-items: end;
+}
+
+.laboratory-filters .product-warehouse-checkbox {
+  display: flex;
+  align-items: center;
+  align-self: end;
+  gap: var(--density-2);
+  min-height: 42px;
+}
+
+.laboratory-filters .product-warehouse-checkbox input {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+}
+
+.product-warehouse-add {
+  align-self: end;
+  justify-self: start;
+  min-height: 42px;
+}
+
+.product-warehouse-table {
+  min-width: 640px;
+}
+
+.product-warehouse-row {
+  cursor: pointer;
+}
+
+.product-warehouse-row:hover > td {
+  background: var(--surface-subtle);
+}
+
+.product-warehouse-number,
+.product-warehouse-table td.product-warehouse-number {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  padding-inline-end: 16px;
+}
+
+/* Кликабельное «Забронировано» стоит у правого края, как остальные числа колонки. */
+.product-warehouse-number .board-assignment-link {
+  margin-left: auto;
+  text-align: right;
+}
+
+.product-warehouse-table tfoot th,
+.product-warehouse-table tfoot td {
+  border-top: 2px solid var(--line-strong);
+}
+
+.product-warehouse-available {
+  font-weight: 900;
+}
+
+.product-warehouse-status {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--blue-gray);
+  background: var(--blue-gray-soft);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.product-warehouse-status-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.product-warehouse-status-pending,
+.product-warehouse-status-urgent {
+  color: var(--amber);
+  background: var(--amber-soft);
+}
+
+.product-warehouse-status-confirmed,
+.product-warehouse-status-partially_shipped {
+  color: var(--emerald);
+  background: var(--emerald-soft);
+}
+
+.product-warehouse-status-rejected {
+  color: var(--brick);
+  background: var(--brick-soft);
+}
+
+.product-warehouse-status-closed,
+.product-warehouse-status-cancelled {
+  color: var(--muted);
+  background: var(--surface-subtle);
+}
+
+.product-warehouse-movement {
+  font-weight: 800;
+}
+
+.product-warehouse-movement-receipt {
+  color: var(--emerald);
+}
+
+.product-warehouse-movement-shipment {
+  color: var(--blue-gray);
+}
+
+.product-warehouse-movement-correction {
+  color: var(--amber);
+}
+
+.product-warehouse-notice-danger {
+  border-color: var(--brick);
+  color: var(--brick);
+  background: var(--brick-soft);
+}
+
+/* Бронирование из таблицы остатков (п. 5.2 Положения): флажок строки и поле количества. */
+.product-warehouse-selection {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--density-2) var(--density-3);
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface-subtle);
+}
+
+.product-warehouse-selection > p {
+  margin: 0;
+  font-weight: 800;
+}
+
+.product-warehouse-selection > .form-status {
+  flex-basis: 100%;
+}
+
+.product-warehouse-select {
+  white-space: nowrap;
+}
+
+.product-warehouse-select input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0 6px 0 0;
+  vertical-align: middle;
+}
+
+.product-warehouse-select .product-warehouse-quantity {
+  width: calc(100% - 26px);
+  min-width: 64px;
+  min-height: 32px;
+  padding: 4px 6px;
+  vertical-align: middle;
+}
+
+.product-warehouse-row.is-selected > td {
+  background: var(--emerald-soft);
+}
+
+.product-warehouse-row.needs-attention > td:first-child {
+  box-shadow: inset 3px 0 0 var(--amber);
+}
+
+.product-warehouse-lines {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.product-warehouse-lines li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.product-warehouse-lines span {
+  color: var(--muted);
+}
+
+.product-warehouse-urgent {
+  display: flex;
+  align-items: center;
+  align-self: end;
+  gap: var(--density-2);
+  min-height: 42px;
+  font-weight: 800;
+}
+
+.product-warehouse-urgent input {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+}
+
+.product-warehouse-dialog {
+  width: min(100%, 1040px);
+}
+
+.product-warehouse-dialog-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--density-2);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.product-warehouse-card-heading span {
+  color: var(--blue-gray);
+}
+
+.product-warehouse-card-heading strong {
+  overflow-wrap: anywhere;
+}
+
+/* Подписи полей окна — как у редактора БД: мелкие, прописные, приглушённые. */
+.product-warehouse-dialog .admin-db-editor-field > span {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.product-warehouse-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: var(--density-2) var(--density-4);
+  margin: 0;
+}
+
+.product-warehouse-facts div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.product-warehouse-facts dt {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.product-warehouse-facts dd {
+  margin: 0;
+  color: var(--ink);
+  font-weight: 800;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.product-warehouse-subheading {
+  margin: 0;
+  font-size: 15px;
+}
+
+.product-warehouse-form fieldset {
+  display: grid;
+  gap: var(--density-4);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.product-warehouse-wide-field {
+  grid-column: 1 / -1;
+}
+
+.product-warehouse-confirm,
+.product-warehouse-decision {
+  display: grid;
+  gap: var(--density-3);
+  padding: var(--density-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface-subtle);
+}
+
+.product-warehouse-confirm p {
+  margin: 0;
+  font-weight: 800;
+}

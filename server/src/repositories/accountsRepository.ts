@@ -18,6 +18,7 @@ import {
   readBoardAssignmentAccess,
   readOverviewVisitorsAccess,
   combinePositionAccessDefinitions,
+  readProductWarehouseAccess,
   readRailwayWagonAccess,
   resolveCapabilitiesForPosition,
   resolveNavigationForPosition,
@@ -27,6 +28,10 @@ import {
   type NavigationAccessLevel,
 } from "../domain/accountAccessConfiguration.js";
 import type { RailwayWagonAccess } from "../contracts/railwayWagons.js";
+import {
+  productWarehouseNavigationItem,
+  type ProductWarehouseAccess,
+} from "../contracts/productWarehouse.js";
 import {
   readInitiativeContourByNavigationItem,
   readInitiativePositionAccess,
@@ -75,6 +80,8 @@ export type AdminPositionSummary = InitiativePositionAccess & {
   capabilities: AccountCapability[];
   boardAssignmentAccess: BoardAssignmentAccess;
   railwayWagonAccess: RailwayWagonAccess;
+  /** Задача 161: роли «Оперативного склада»; хранилище заполняет всегда. */
+  productWarehouseAccess?: ProductWarehouseAccess;
   assignmentInboxAccess: AssignmentInboxAccess;
   showOverviewVisitors: boolean;
   isProtected: boolean;
@@ -473,6 +480,10 @@ export function createAccountsRepository(
         input.capabilities,
         input.navigationItems,
       ),
+      productWarehouseAccess: readProductWarehouseAccess(
+        input.capabilities,
+        input.navigationItems,
+      ),
       assignmentInboxAccess: readAssignmentInboxAccess(input.capabilities, input.navigationItems),
       ...readInitiativePositionAccess(input.capabilities, input.navigationItems),
       showOverviewVisitors: readOverviewVisitorsAccess(input.capabilities),
@@ -525,6 +536,10 @@ export function createAccountsRepository(
         input.capabilities,
         input.navigationItems,
       );
+      const productWarehouseAccess = readProductWarehouseAccess(
+        input.capabilities,
+        input.navigationItems,
+      );
       const showOverviewVisitors = readOverviewVisitorsAccess(
         input.capabilities,
       );
@@ -549,6 +564,7 @@ export function createAccountsRepository(
             current.can_review_raw_material_warehouse === true ||
             current.can_review_raw_material_warehouse === 1,
           railwayWagonAccess,
+          productWarehouseAccess,
         },
       );
       await connection.query(
@@ -590,6 +606,7 @@ export function createAccountsRepository(
           navigationItems,
         ),
         railwayWagonAccess: readRailwayWagonAccess(capabilities, navigationItems),
+        productWarehouseAccess: readProductWarehouseAccess(capabilities, navigationItems),
         assignmentInboxAccess: readAssignmentInboxAccess(capabilities, navigationItems),
         ...readInitiativePositionAccess(capabilities, navigationItems),
         showOverviewVisitors: readOverviewVisitorsAccess(capabilities),
@@ -810,6 +827,10 @@ export function createAccountsRepository(
             storedCapabilities,
             storedNavigationItems,
           ),
+          productWarehouseAccess: readProductWarehouseAccess(
+            storedCapabilities,
+            storedNavigationItems,
+          ),
         },
       );
       await connection.query(
@@ -949,6 +970,10 @@ export function createAccountsRepository(
           storedCapabilities,
           currentNavigationItems,
         );
+        const storedProductWarehouseAccess = readProductWarehouseAccess(
+          storedCapabilities,
+          currentNavigationItems,
+        );
         const nextBoardAssignmentAccess = navigationItem === "business.board_assignments" &&
             accessLevel !== undefined
           ? accessLevel as BoardAssignmentAccess
@@ -993,6 +1018,11 @@ export function createAccountsRepository(
                 accessLevel !== undefined
                 ? accessLevel as RailwayWagonAccess
                 : storedRailwayWagonAccess,
+            productWarehouseAccess:
+              navigationItem === productWarehouseNavigationItem &&
+                accessLevel !== undefined
+                ? accessLevel as ProductWarehouseAccess
+                : storedProductWarehouseAccess,
           },
         );
         // Уровень внутри вкладки меняется без изменения списка вкладок,
@@ -1787,6 +1817,7 @@ function mapPositionRow(row: PositionRow): AdminPositionSummary {
       navigationItems,
     ),
     railwayWagonAccess: readRailwayWagonAccess(capabilities, navigationItems),
+    productWarehouseAccess: readProductWarehouseAccess(capabilities, navigationItems),
     assignmentInboxAccess: readAssignmentInboxAccess(capabilities, navigationItems),
     ...readInitiativePositionAccess(capabilities, navigationItems),
     showOverviewVisitors: readOverviewVisitorsAccess(capabilities),

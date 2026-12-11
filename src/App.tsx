@@ -4,7 +4,7 @@ import type { AssignmentsSectionId } from "./AssignmentsInbox";
 import { assignmentInboxSourceOptions, assignmentRegistries, directorAssignmentAccessOptions, hasAssignmentsSection, isAssignmentRegistryNavigationItem, readDirectorAssignmentAccess, readSectionNavigationItems, type AssignmentInboxAccess, type DirectorAssignmentAccess } from "../server/src/contracts/directorAssignments.js";
 import { WorkspaceBoundary } from "./WorkspaceBoundary";
 import { TableLayoutProvider } from "./TableLayoutProvider";
-import { RailwayWagonAccessPicker } from "./RailwayWagonAccessPicker";
+import { ProductWarehouseAccessPicker, RailwayWagonAccessPicker } from "./RailwayWagonAccessPicker";
 import { ManagedTable } from "./ManagedTable";
 import { TableHeader, TableCell, AriaTableCell } from "./TableCell";
 import {
@@ -38,6 +38,8 @@ import {
   type AccountType,
   type BoardAssignmentAccess,
   type RailwayWagonAccess,
+  type ProductWarehouseAccess,
+  formatProductWarehouseAccess,
   type CollegiumInitiativeAccess,
   collegiumInitiativeAccessOptions,
   initiativeContourIds,
@@ -325,6 +327,9 @@ const CollegiumInitiativesWorkspace = lazy(() =>
 const RailwayWagonsWorkspace = lazy(() =>
   import("./RailwayWagons").then((module) => ({ default: module.RailwayWagonsWorkspace })),
 );
+const ProductWarehouseWorkspace = lazy(() =>
+  import("./ProductWarehouse").then((module) => ({ default: module.ProductWarehouseWorkspace })),
+);
 const AdminNotificationSettingsWorkspace = lazy(() =>
   import("./NotificationSettings").then((module) => ({ default: module.AdminNotificationSettingsWorkspace })),
 );
@@ -353,6 +358,7 @@ type BusinessTab =
   | "personnel"
   | "warehouse_1c"
   | "railway_wagons"
+  | "product_warehouse"
   | "settings"
   | "user_actions"
   | "dispatcher_form";
@@ -378,6 +384,7 @@ const navigationByBusinessTab: Record<BusinessTab, AccountNavigationItem> = {
   personnel: "business.personnel",
   warehouse_1c: "business.warehouse_1c",
   railway_wagons: "business.railway_wagons",
+  product_warehouse: "business.product_warehouse",
   settings: "business.settings",
   user_actions: "business.user_actions",
   dispatcher_form: "business.dispatcher_form",
@@ -781,6 +788,8 @@ function getBusinessTabForNavigationItem(item: NavigationItem): BusinessTab | un
       return "warehouse_1c";
     case "business.railway_wagons":
       return "railway_wagons";
+    case "business.product_warehouse":
+      return "product_warehouse";
     case "business.settings":
       return "settings";
     case "business.user_actions":
@@ -3418,6 +3427,9 @@ function RoleWorkspace({
         onShowToast={onShowToast}
       />
     );
+  }
+  if (effectiveOwnerTab === "product_warehouse") {
+    return <ProductWarehouseWorkspace onShowToast={onShowToast} />;
   }
   if (effectiveOwnerTab === "settings") {
     return (
@@ -11658,6 +11670,7 @@ type AdminPositionFormState = {
   directorAssignmentAccess: DirectorAssignmentAccess;
   boardAssignmentAccess: BoardAssignmentAccess;
   railwayWagonAccess: RailwayWagonAccess;
+  productWarehouseAccess: ProductWarehouseAccess;
   collegiumInitiativeAccess: CollegiumInitiativeAccess;
   managerInitiativeAccess: CollegiumInitiativeAccess;
   showOverviewVisitors: boolean;
@@ -11674,6 +11687,7 @@ const emptyAdminPositionForm: AdminPositionFormState = {
   directorAssignmentAccess: "none",
   boardAssignmentAccess: "none",
   railwayWagonAccess: "none",
+  productWarehouseAccess: "none",
   collegiumInitiativeAccess: "none",
   managerInitiativeAccess: "none",
   showOverviewVisitors: false,
@@ -11694,11 +11708,18 @@ function readPositionFormAccess(
     directorAssignmentAccess: readDirectorAssignmentAccess(position.capabilities, position.navigationItems),
     boardAssignmentAccess: position.boardAssignmentAccess,
     railwayWagonAccess: position.railwayWagonAccess,
+    productWarehouseAccess: readPositionProductWarehouseAccess(position),
     collegiumInitiativeAccess: position.collegiumInitiativeAccess,
     managerInitiativeAccess: position.managerInitiativeAccess,
     showOverviewVisitors: position.showOverviewVisitors,
     adminNavigationItems: [...(position.adminNavigationItems ?? [])],
   };
+}
+
+/** Роли «Оперативного склада»; без поля в ответе — по наличию вкладки. */
+function readPositionProductWarehouseAccess(position: AdminPositionSummary): ProductWarehouseAccess {
+  return position.productWarehouseAccess ??
+    (position.navigationItems.includes("business.product_warehouse") ? "view" : "none");
 }
 
 /** Одинаковые наборы разделов без учёта порядка. */
@@ -11780,6 +11801,10 @@ function formatPositionNavigationItem(
 
   if (navigationItemId === "business.railway_wagons") {
     return `${label} — ${formatRailwayWagonAccess(position.railwayWagonAccess)}`;
+  }
+
+  if (navigationItemId === "business.product_warehouse") {
+    return `${label} — ${formatProductWarehouseAccess(readPositionProductWarehouseAccess(position))}`;
   }
 
   const initiativeContour = readInitiativeContourByNavigationItem(navigationItemId);
@@ -12237,6 +12262,16 @@ function AdminAccountsWorkspace({
       };
     }
 
+    if (navigationItemId === "business.product_warehouse") {
+      return {
+        productWarehouseAccess: !isChecked
+          ? "none"
+          : current.productWarehouseAccess === "none"
+            ? "view"
+            : current.productWarehouseAccess,
+      };
+    }
+
     const initiativeContour = readInitiativeContourByNavigationItem(navigationItemId);
     if (initiativeContour !== undefined) {
       const field = initiativeContour.positionAccessField;
@@ -12266,6 +12301,20 @@ function AdminAccountsWorkspace({
           onChange={(railwayWagonAccess) => setPositionForm((current) => ({
             ...current,
             railwayWagonAccess,
+          }))}
+        />
+      );
+    }
+
+    if (navigationItemId === "business.product_warehouse") {
+      return (
+        <ProductWarehouseAccessPicker
+          label="Роли в разделе Оперативный складской учёт"
+          value={positionForm.productWarehouseAccess}
+          disabled={isSubmitting || !hasTab}
+          onChange={(productWarehouseAccess) => setPositionForm((current) => ({
+            ...current,
+            productWarehouseAccess,
           }))}
         />
       );
@@ -12333,6 +12382,7 @@ function AdminAccountsWorkspace({
       directorAssignmentAccess: positionForm.directorAssignmentAccess,
       boardAssignmentAccess: positionForm.boardAssignmentAccess,
       railwayWagonAccess: positionForm.railwayWagonAccess,
+      productWarehouseAccess: positionForm.productWarehouseAccess,
       collegiumInitiativeAccess: positionForm.collegiumInitiativeAccess,
       managerInitiativeAccess: positionForm.managerInitiativeAccess,
       showOverviewVisitors: positionForm.showOverviewVisitors,
@@ -12448,7 +12498,7 @@ function AdminAccountsWorkspace({
   async function handleSetPositionNavigationAccess(
     positionIds: AccountPosition[],
     enabled: boolean,
-    accessLevel?: BoardAssignmentAccess | DirectorAssignmentAccess | RailwayWagonAccess | AssignmentInboxAccess | CollegiumInitiativeAccess,
+    accessLevel?: BoardAssignmentAccess | DirectorAssignmentAccess | RailwayWagonAccess | ProductWarehouseAccess | AssignmentInboxAccess | CollegiumInitiativeAccess,
   ) {
     if (
       !canAssignAdminNavigation ||
@@ -12482,6 +12532,8 @@ function AdminAccountsWorkspace({
       ? undefined
       : selectedPositionNavigationItem === "business.railway_wagons"
         ? formatRailwayWagonAccess(accessLevel as RailwayWagonAccess)
+        : selectedPositionNavigationItem === "business.product_warehouse"
+          ? formatProductWarehouseAccess(accessLevel as ProductWarehouseAccess)
         : selectedPositionNavigationItem === "business.assignments"
           ? formatAssignmentInboxAccess(accessLevel as AssignmentInboxAccess)
         : navigationAccessLevels[selectedPositionNavigationItem]?.options.find(
@@ -13716,7 +13768,8 @@ function AdminAccountsWorkspace({
               сразу ко всем аккаунтам этой должности.
               {selectedNavigationAccessLevels === undefined
                 ? null
-                : selectedPositionNavigationItem === "business.railway_wagons"
+                : selectedPositionNavigationItem === "business.railway_wagons" ||
+                    selectedPositionNavigationItem === "business.product_warehouse"
                   ? " Можно выбрать несколько ролей одновременно."
                   : " Галочка выдаёт саму вкладку, а список рядом — уровень внутри неё."}
             </p>
@@ -13848,6 +13901,15 @@ function AdminAccountsWorkspace({
                               <RailwayWagonAccessPicker
                                 label={`Роли в разделе для должности ${position.displayName}`}
                                 value={position.railwayWagonAccess}
+                                disabled={isSavingPositionNavigationAccess || !hasAccess}
+                                onChange={(access) => {
+                                  void handleSetPositionNavigationAccess([position.id], true, access);
+                                }}
+                              />
+                            ) : selectedPositionNavigationItem === "business.product_warehouse" ? (
+                              <ProductWarehouseAccessPicker
+                                label={`Роли в разделе для должности ${position.displayName}`}
+                                value={readPositionProductWarehouseAccess(position)}
                                 disabled={isSavingPositionNavigationAccess || !hasAccess}
                                 onChange={(access) => {
                                   void handleSetPositionNavigationAccess([position.id], true, access);

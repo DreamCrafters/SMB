@@ -127,6 +127,34 @@ test("the console grant uses the site mutation with console authority and audits
   assert.equal(state.events[1]?.targetId, "engineer");
 });
 
+test("the console grants combined roles of the product warehouse as one set (задача 161)", async () => {
+  const state = fixture();
+
+  const result = await applyPositionAccess(
+    { navigationItem: "business.product_warehouse", positionIds: ["director"], enabled: true, accessLevel: ["output", "warehouse"] },
+    state.dependencies,
+  );
+
+  assert.deepEqual(result, { changedPositions: ["Директор"], notificationAllowed: [] });
+  assert.deepEqual(state.accessCalls[0]?.[0], {
+    navigationItem: "business.product_warehouse",
+    positionIds: ["director"],
+    enabled: true,
+    accessLevel: ["output", "warehouse"],
+  });
+  assert.equal(
+    state.events[0]?.summary,
+    "Назначен уровень «Внесение выпуска (ОТК), Подтверждение броней и отгрузка (склад)» на вкладке «Оперативный складской учёт»",
+  );
+  await assert.rejects(
+    applyPositionAccess(
+      { navigationItem: "business.product_warehouse", positionIds: ["director"], enabled: true, accessLevel: ["output", "keeper"] },
+      state.dependencies,
+    ),
+    PositionAccessConsoleError,
+  );
+});
+
 test("the console grant rolls back when the journal cannot be written", async () => {
   const state = fixture({ failAudit: true });
 

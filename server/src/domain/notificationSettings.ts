@@ -15,6 +15,7 @@ export const notificationTypes = [
   { id: "collegium_assignments", label: "Поручения Коллегии" },
   { id: "collegium_initiatives", label: "Инициативы Коллегии" },
   { id: "manager_initiatives", label: "Инициативы Управленцев" },
+  { id: "product_warehouse", label: "Оперативный складской учёт" },
 ] as const;
 
 export type NotificationType = (typeof notificationTypes)[number]["id"];
@@ -38,6 +39,7 @@ const notificationTypeSections: Record<NotificationType, readonly AccountNavigat
   collegium_assignments: ["business.collegium_assignments", "business.assignments"],
   collegium_initiatives: ["business.collegium_initiatives"],
   manager_initiatives: ["business.manager_initiatives"],
+  product_warehouse: ["business.product_warehouse"],
 };
 
 export function isInstanceNotificationType(instance: InstanceNavigation, type: NotificationType) {

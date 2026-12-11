@@ -22,6 +22,7 @@ export const defaultNavigationOrder: AccountNavigationItem[] = [
   "business.manager_initiatives",
   "business.warehouse_1c",
   "business.railway_wagons",
+  "business.product_warehouse",
   "business.settings",
   "business.user_actions",
   "business.dispatcher_form",
