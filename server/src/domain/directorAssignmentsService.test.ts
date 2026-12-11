@@ -253,10 +253,12 @@ test("closing without review checks the date, comment, status, role and registry
   assert.equal((await service.read(manager, record.id)).status, "under_review");
   assert.equal((await service.completions(manager)).length, 0);
 
+  // Решение 11.12.2026: in the ГД registry a controller closes an assignment where they are the responsible too.
   const own = profile("worker", true);
   own.activeAccess.capabilities.push("business.execute_director_assignments");
   const ownRecord = await service.save(own, { assignment: input, comment: "Создано" });
-  await assert.rejects(service.action(own, ownRecord.id, { ...close, revision: ownRecord.revision }), /другой руководитель/u);
+  await service.action(own, ownRecord.id, { ...close, revision: ownRecord.revision });
+  assert.ok((await service.completions(manager)).some(item => item.assignment.id === ownRecord.id));
 
   const collegium = fixture("collegium");
   const chair = collegium.profile("chair", true);
@@ -330,17 +332,32 @@ test("the responsible account must be able to receive assignments of this regist
   assert.equal(edited.note, "Уточнение");
 });
 
-test("a controller cannot accept or return an assignment where they are the responsible executor", async () => {
-  const { service, profile, input } = fixture();
+test("a Collegium controller cannot accept or return an assignment where they are the responsible executor", async () => {
+  const { service, profile, input } = fixture("collegium");
   const own = profile("worker", true);
-  own.activeAccess.capabilities.push("business.execute_director_assignments");
+  own.activeAccess.capabilities.push("business.execute_collegium_assignments");
   const record = await service.save(own, { assignment: input, comment: "Создано" });
   const review = await service.action(own, record.id, { action: "submit_for_review", comment: "Готово", revision: record.revision });
   for (const action of ["complete", "return_for_revision"]) {
     await assert.rejects(service.action(own, record.id, { action, comment: "Сам принял", revision: review.revision }), /другой руководитель/u);
   }
-  const accepted = await service.action(profile("director", true), record.id, { action: "complete", comment: "Принято", revision: review.revision });
+  const accepted = await service.action(profile("chair", true), record.id, { action: "complete", comment: "Принято", revision: review.revision });
+  assert.ok(accepted.revision > review.revision);
+});
+
+test("a ГД controller decides on an assignment where they are the responsible executor (decision of 11.12.2026)", async () => {
+  const { service, profile, input } = fixture();
+  const own = profile("worker", true);
+  own.activeAccess.capabilities.push("business.execute_director_assignments");
+  const record = await service.save(own, { assignment: input, comment: "Создано" });
+  const review = await service.action(own, record.id, { action: "submit_for_review", comment: "Готово", revision: record.revision });
+  const accepted = await service.action(own, record.id, { action: "complete", comment: "Принято самим", revision: review.revision });
   assert.equal(accepted.currentOccurrenceDate, "2026-10-01");
+  // The executor role alone still only reports: deciding needs the registry's manage right.
+  const executor = profile("worker");
+  executor.activeAccess.capabilities.push("business.execute_director_assignments");
+  const resubmitted = await service.action(own, record.id, { action: "submit_for_review", comment: "Снова готово", revision: accepted.revision });
+  await assert.rejects(service.action(executor, record.id, { action: "complete", comment: "Сам принял", revision: resubmitted.revision }), /руководитель|недоступно/u);
 });
 
 test("review actions enforce visibility, active account links, comments and revision without partial writes", async () => {

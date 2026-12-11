@@ -280,7 +280,7 @@ export function createDirectorAssignmentsService({ repository, boardAssignments,
           if (!canExecute) throw new DirectorAssignmentError("Поручение недоступно для исполнения.", 403);
         } else if (!permissions.canManage) {
           throw new DirectorAssignmentError("Принять исполнение или вернуть поручение может только руководитель.", 403);
-        } else if ((await effectiveAssignment(previous)).responsible?.userId === profile.userId) {
+        } else if (!registry.canDecideOwn && (await effectiveAssignment(previous)).responsible?.userId === profile.userId) {
           throw new DirectorAssignmentError("Своё поручение принимает другой руководитель.", 403);
         }
         if (row.action === "record_progress") {

@@ -526,9 +526,11 @@ test("a director controller closes an unsubmitted assignment with the actual dat
     await openRow(future.summary);
     assert.equal(rootElement.querySelector(".board-assignment-decision"), null);
     assert.match(rootElement.querySelector(".director-assignment-detail").textContent, /Закрыть его можно с даты постановки/u);
+    // Решение 11.12.2026: in the ГД registry the controller closes their own assignment too.
     await openRow(own.summary);
-    assert.equal(rootElement.querySelector(".board-assignment-decision"), null);
-    assert.equal(button("Закрыть как выполненное"), undefined);
+    assert.ok(rootElement.querySelector(".board-assignment-decision.is-close"));
+    assert.ok(button("Закрыть как выполненное"));
+    assert.doesNotMatch(rootElement.querySelector(".director-assignment-detail").textContent, /Это ваше поручение/u);
 
     await openRow(open.summary);
     const section = rootElement.querySelector(".board-assignment-decision.is-close");

@@ -280,15 +280,18 @@ export function DirectorAssignmentsWorkspace({ onShowToast, registryId = "direct
   // Same decision rule as the board: only a controller decides, and only on a submitted result.
   // «Создание» lists the register read-only: decisions and edits live in «Просмотр».
   const canControl = canManage && !isCreateMode;
-  // The server forbids deciding on an own assignment: another controller accepts or returns it.
+  // Unless the registry lets a controller decide on their own assignment (ГД), another controller accepts or returns it.
   const ownAssignmentIds = new Set(data.ownAssignmentIds ?? []);
   const isOwnSelected = selected !== undefined && ownAssignmentIds.has(selected.id);
-  const canDecideSelected = !history && canControl && selected?.status === "under_review" && !isOwnSelected;
+  const isOwnBlocked = isOwnSelected && !registry.canDecideOwn;
+  const canDecideSelected = !history && canControl && selected?.status === "under_review" && !isOwnBlocked;
   // Задача 142: a director assignment the executor has not submitted is closed by a controller with the actual date.
-  const canCloseSelected = !history && canControl && registry.canCloseWithoutReview && !isOwnSelected && selected !== undefined
+  const canCloseSelected = !history && canControl && registry.canCloseWithoutReview && !isOwnBlocked && selected !== undefined
     && (selected.status === "in_progress" || selected.status === "revision_requested") && selected.assignedOn <= data.today;
   const rows = history ? history.map(item => item.assignment) : data.assignments;
-  const reviewQueue = !history && canControl ? data.assignments.filter(assignment => assignment.status === "under_review" && !ownAssignmentIds.has(assignment.id)) : [];
+  const reviewQueue = !history && canControl
+    ? data.assignments.filter(assignment => assignment.status === "under_review" && (registry.canDecideOwn || !ownAssignmentIds.has(assignment.id)))
+    : [];
   const visible = rows.filter(row => {
     const cells = cellValues(row);
     return (selectedStatuses.length === 0 || selectedStatuses.some(status => status === "Требует уточнения" ? row.needsClarification : statuses[row.status] === status))
@@ -348,9 +351,9 @@ export function DirectorAssignmentsWorkspace({ onShowToast, registryId = "direct
           <button type="button" className="primary-button" disabled={saving} onClick={() => runAction(selected, "close")}>Закрыть как выполненное</button>
         </div>
       </section>}
-      {!history && canControl && !canDecideSelected && !canCloseSelected && selected.status !== "completed" && <p className="director-field-hint">{isOwnSelected && selected.status === "under_review"
+      {!history && canControl && !canDecideSelected && !canCloseSelected && selected.status !== "completed" && <p className="director-field-hint">{isOwnBlocked && selected.status === "under_review"
         ? "Это ваше поручение. Принять исполнение или вернуть его на доработку может другой руководитель."
-        : registry.canCloseWithoutReview && !isOwnSelected && selected.assignedOn > data.today
+        : registry.canCloseWithoutReview && !isOwnBlocked && selected.assignedOn > data.today
           ? "Поручение ещё не поставлено. Закрыть его можно с даты постановки."
           : "Поручение у исполнителя. Принять исполнение или вернуть его можно после того, как исполнитель отправит результат на проверку."}</p>}
       <footer className="board-assignment-dialog-actions">

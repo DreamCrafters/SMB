@@ -80,6 +80,9 @@ export const assignmentRegistries = {
     canLinkInitiative: true,
     // Задача 142: руководитель закрывает поручение и без отправки исполнителем на проверку.
     canCloseWithoutReview: true,
+    // Решение пользователя от 11.12.2026: руководитель реестра ГД решает и по поручению, где ответственный он сам
+    // (закрывает, принимает, возвращает); в Коллегии и СД своё поручение по-прежнему принимает другой руководитель.
+    canDecideOwn: true,
   },
   collegium: {
     id: "collegium",
@@ -101,6 +104,7 @@ export const assignmentRegistries = {
     // Задача 135: поручения из инициатив Коллегии ставятся только сюда (контур `collegium`).
     canLinkInitiative: true,
     canCloseWithoutReview: false,
+    canDecideOwn: false,
   },
 } as const;
 export type AssignmentRegistryId = keyof typeof assignmentRegistries;
