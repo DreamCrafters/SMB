@@ -3,7 +3,9 @@ import test from "node:test";
 import {
   accountTypeByPosition,
   combinePositionAccessDefinitions,
+  hasNavigationAccessLevels,
   isNavigationAccessLevel,
+  nonAdminNavigationItems,
   navigationItemsByAccountType,
   readBoardAssignmentAccess,
   readProductWarehouseAccess,
@@ -210,6 +212,23 @@ test("product warehouse roles are granted by the level of the tab and read back 
     "business.view_product_warehouse",
     "business.process_product_warehouse_reservations",
   ]);
+});
+
+test("the nomenclature tab grants the brand journal right and has no levels", () => {
+  const base = {
+    collegiumInitiativeAccess: "none",
+    managerInitiativeAccess: "none",
+    directorAssignmentAccess: "none",
+  } as const;
+  assert.deepEqual(
+    resolveCapabilitiesForPosition("custom", ["business.nomenclature"], "none", base),
+    ["business.manage_product_brands"],
+  );
+  assert.deepEqual(resolveCapabilitiesForPosition("custom", [], "none", base), []);
+  assert.deepEqual(resolveMaximumCapabilitiesForNavigation("business.nomenclature"), ["business.manage_product_brands"]);
+  assert.equal(hasNavigationAccessLevels("business.nomenclature"), false);
+  assert.equal(isNavigationAccessLevel("business.nomenclature", "view"), false);
+  assert.equal(nonAdminNavigationItems.includes("business.nomenclature"), true);
 });
 
 test("executive positions use the business owner workspace", () => {

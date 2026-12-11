@@ -287,6 +287,45 @@ test("OTK enters the output with its quantity and corrects the stock with a reas
   }
 });
 
+test("an instance without chamotte shows no chamotte column, fact or form field and sends no chamotte", async () => {
+  const context = await mountWorkspace({ roles: ["output"], chamotteEnabled: false });
+  try {
+    const { React, container, body, dom, requests } = context;
+    await waitFor(React, () => container.querySelector(".product-warehouse-table tbody tr") !== null);
+    const headers = Array.from(container.querySelectorAll(".product-warehouse-table thead th")).map((cell) => cell.textContent);
+    assert.equal(headers.includes("Шамот в составе"), false);
+    assert.equal(headers.length, 13 - 1);
+    const firstRow = Array.from(container.querySelectorAll(".product-warehouse-table tbody tr")[0].children)
+      .map((cell) => cell.textContent);
+    assert.deepEqual(firstRow, [
+      "ШСУ-35", "ГОСТ 390-96", "100", "30", "20", "70", "01.12.2026", "Сколы", "Да", "35,5", "240", "1,25",
+    ]);
+    assert.equal(container.querySelectorAll(".product-warehouse-table tfoot td, .product-warehouse-table tfoot th").length, headers.length);
+
+    // The item card has no chamotte row.
+    await clickButton(React, container, "ШСУ-35");
+    assert.doesNotMatch(body.querySelector(".product-warehouse-dialog").textContent, /Шамот в составе/u);
+    await clickButton(React, body.querySelector(".product-warehouse-dialog"), "Закрыть");
+
+    // The output form has no chamotte select and the request carries no chamotte.
+    await clickButton(React, container, "Внести выпуск");
+    const form = body.querySelector(".product-warehouse-form");
+    assert.doesNotMatch(form.textContent, /Шамот в составе/u);
+    const selects = form.querySelectorAll("select");
+    assert.equal(selects.length, 2);
+    setValue(React, dom.window, form.querySelector('input[name="productBrand"]'), "МКРП-45");
+    const inputs = Array.from(form.querySelectorAll("input"));
+    setValue(React, dom.window, inputs[2], "500");
+    await submit(React, dom.window, form);
+    await waitFor(React, () => requests.some((request) => request.pathname === "/api/product-warehouse/items"));
+    const sent = JSON.parse(requests.find((request) => request.pathname === "/api/product-warehouse/items").body);
+    assert.equal("chamotte" in sent, false);
+    assert.equal(sent.productBrand, "МКРП-45");
+  } finally {
+    await context.dispose();
+  }
+});
+
 test("the register «Движение по складу» lists receipts and shipments with their documents", async () => {
   const context = await mountWorkspace({ roles: [] });
   try {
@@ -307,16 +346,17 @@ test("the register «Движение по складу» lists receipts and shi
   }
 });
 
-function buildState(roles) {
+function buildState(roles, chamotteEnabled = true) {
   const own = roles.length === 1 && roles[0] === "sales";
   return {
+    chamotteEnabled,
     roles,
     dealsVisibility: own ? "own" : "all",
     items: [
-      buildItem({ id: "item-1" }),
+      buildItem({ id: "item-1", ...(chamotteEnabled ? {} : { chamotte: null }) }),
       buildItem({
         id: "item-2", productBrand: "МКРП-45", normativeDocument: "", stockPieces: 40, reservedPieces: 0,
-        pendingPieces: 0, availablePieces: 40, releaseDate: "2026-12-05",
+        pendingPieces: 0, availablePieces: 40, releaseDate: "2026-12-05", ...(chamotteEnabled ? {} : { chamotte: null }),
       }),
     ],
     reservations: [
@@ -397,7 +437,7 @@ async function toggle(React, checkbox) {
   });
 }
 
-async function mountWorkspace({ roles, onToast = () => {} }) {
+async function mountWorkspace({ roles, chamotteEnabled = true, onToast = () => {} }) {
   const dom = new JSDOM(
     '<!doctype html><html><body><div id="root"></div></body></html>',
     { url: "http://127.0.0.1:5173/" },
@@ -411,7 +451,7 @@ async function mountWorkspace({ roles, onToast = () => {} }) {
   globalThis.fetch = async (input, init = {}) => {
     const url = new URL(String(input), "http://127.0.0.1:5173/");
     requests.push({ pathname: url.pathname, method: init.method ?? "GET", body: init.body });
-    if (url.pathname.startsWith("/api/product-warehouse")) return jsonResponse(buildState(roles));
+    if (url.pathname.startsWith("/api/product-warehouse")) return jsonResponse(buildState(roles, chamotteEnabled));
     return jsonResponse({});
   };
   const { ProductWarehouseWorkspace } = await vite.ssrLoadModule("/src/ProductWarehouse.tsx");

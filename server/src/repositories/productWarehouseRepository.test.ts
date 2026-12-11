@@ -19,7 +19,7 @@ type ItemRecord = {
   stock_pieces: number;
   reserved_pieces: number;
   release_date: string;
-  chamotte: string;
+  chamotte: string | null;
   mechanical_damage: string;
   has_meltdowns: number;
   mechanical_strength: string | null;
@@ -198,7 +198,7 @@ function createMemoryPool({ warehouseUserIds = [] as string[] } = {}) {
         product_brand: String(p[1]),
         normative_document: p[2] as string | null,
         release_date: String(p[3]),
-        chamotte: String(p[4]),
+        chamotte: p[4] === null ? null : String(p[4]),
         mechanical_damage: String(p[5]),
         has_meltdowns: Number(p[6]),
         mechanical_strength: p[7] === null ? null : `${String(p[7])}.00`,
@@ -389,6 +389,18 @@ test("the OTK output becomes the stock and the first «receipt» row of the regi
   // Warehouse recipients are chosen by the tab and the warehouse capability, not by names.
   assert.deepEqual(await repository.listWarehouseUserIds(), ["user-store"]);
   assert.deepEqual(memory.warehouseQueries, [["business.product_warehouse", "business.process_product_warehouse_reservations"]]);
+});
+
+test("an item of an instance without chamotte keeps the field empty through the output and an edit", async () => {
+  const { repository } = setup();
+  const { item: created } = await repository.createItem({ item: { ...item, chamotte: null }, stockPieces: 10, actor: otk });
+  assert.equal(created.chamotte, null);
+  const { after } = await repository.updateItem({
+    id: created.id,
+    item: { ...item, chamotte: null, mechanicalDamage: "Сколы" },
+    actor: otk,
+  });
+  assert.deepEqual([after.chamotte, after.mechanicalDamage], [null, "Сколы"]);
 });
 
 test("each line of a request is its own pending reservation; pending requests do not hold the quantity", async () => {

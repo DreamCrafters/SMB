@@ -31,10 +31,22 @@ type DeletionDialogState = {
   message: string;
 };
 
+/** Вкладка «Номенклатура»: тот же журнал марок, что и в «Лаборатория → Номенклатура → Марки», без остальной лаборатории. */
+export function ProductNomenclatureWorkspace({ onShowToast }: { onShowToast: ShowToast }) {
+  return (
+    <main className="workspace laboratory-workspace">
+      {/* The journal's own heading «Номенклатура / Журнал марок» is the page heading: no second title above it. */}
+      <ProductBrandJournal eyebrow="Номенклатура" onBrandSaved={() => undefined} onShowToast={onShowToast} />
+    </main>
+  );
+}
+
 export function ProductBrandJournal({
+  eyebrow = "Лаборатория",
   onBrandSaved,
   onShowToast,
 }: {
+  eyebrow?: string;
   onBrandSaved: () => void;
   onShowToast: ShowToast;
 }) {
@@ -215,7 +227,7 @@ export function ProductBrandJournal({
         onSubmit={submit}
       >
         <div className="sample-registration-journal-heading">
-          <span className="eyebrow">Лаборатория</span>
+          <span className="eyebrow">{eyebrow}</span>
           <h2>Журнал марок</h2>
           {editingRecordId === undefined
             ? <p>Наименование обязательно, остальные характеристики можно дополнять позднее.</p>

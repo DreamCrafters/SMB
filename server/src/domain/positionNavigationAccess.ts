@@ -73,6 +73,7 @@ export function readNavigationItemLabel(item: AccountNavigationItem) {
     "business.warehouse_1c": "Склад 1С",
     "business.railway_wagons": "ЖД Вагоны",
     "business.product_warehouse": "Оперативный складской учёт",
+    "business.nomenclature": "Номенклатура",
     "business.settings": "Настройки",
     "business.dispatcher_form": "Форма",
   };

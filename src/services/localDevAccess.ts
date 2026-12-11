@@ -49,6 +49,7 @@ const accountCapabilitiesByType: Record<AccountType, AccountCapability[]> = {
     "business.view_railway_wagons",
     "business.manage_railway_wagon_orders",
     "business.view_product_warehouse",
+    "business.manage_product_brands",
   ],
   business_owner: [
     "business.view_all_statistics",
@@ -61,6 +62,7 @@ const accountCapabilitiesByType: Record<AccountType, AccountCapability[]> = {
     "business.view_railway_wagons",
     "business.manage_railway_wagon_orders",
     "business.view_product_warehouse",
+    "business.manage_product_brands",
   ],
   worker: [],
   dispatcher: [

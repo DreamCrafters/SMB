@@ -172,7 +172,7 @@ type ItemRow = RowDataPacket & {
   reserved_pieces: number | string;
   pending_pieces: number | string | null;
   release_date: Date | string;
-  chamotte: string;
+  chamotte: string | null;
   mechanical_damage: string;
   has_meltdowns: number | boolean;
   mechanical_strength: string | number | null;
@@ -884,7 +884,7 @@ function toItem(row: ItemRow): ProductWarehouseItem {
     pendingPieces: Number(row.pending_pieces ?? 0),
     availablePieces: Math.max(0, stockPieces - reservedPieces),
     releaseDate: toCalendarDate(row.release_date),
-    chamotte: row.chamotte as ProductWarehouseChamotte,
+    chamotte: row.chamotte as ProductWarehouseChamotte | null,
     mechanicalDamage: row.mechanical_damage as ProductWarehouseDamage,
     hasMeltdowns: row.has_meltdowns === true || Number(row.has_meltdowns) === 1,
     mechanicalStrength: readStoredDecimal(

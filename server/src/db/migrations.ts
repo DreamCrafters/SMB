@@ -5487,6 +5487,14 @@ const migrations: Migration[] = [
       ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
     ],
   },
+  {
+    // «Шамот в составе» ведётся только в экземпляре НМОУ; в остальных экземплярах он пустой.
+    // Миграции общие для всех экземпляров, существующие значения не меняются.
+    id: "110_product_warehouse_chamotte_optional",
+    statements: [
+      "alter table product_warehouse_items modify column chamotte varchar(16) null",
+    ],
+  },
 ];
 
 function removePositionJsonValue(

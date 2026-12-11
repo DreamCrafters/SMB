@@ -156,6 +156,8 @@ const moduleApi: ReadonlyArray<{ prefixes: readonly string[]; sections: readonly
   })),
   { prefixes: ["/api/business/overview"], sections: ["business.overview"] },
   { prefixes: ["/api/dispatcher/", "/api/admin/database/imports/"], sections: dispatcherSections },
+  // Журнал марок ведётся и во вкладке «Номенклатура» (экземпляр без раздела «Лаборатория»); остальной /api/laboratory/ — только лабораторные разделы.
+  { prefixes: ["/api/laboratory/product-brands"], sections: [...productionSections, ...dispatcherSections, "business.nomenclature"] },
   { prefixes: ["/api/laboratory/", "/api/refractory-", "/api/production-plans", "/api/production-brands"], sections: [...productionSections, ...dispatcherSections] },
   { prefixes: ["/api/railway-"], sections: ["business.railway_wagons"] },
   { prefixes: ["/api/warehouse-1c", "/api/upload-report"], sections: ["business.warehouse_1c"] },

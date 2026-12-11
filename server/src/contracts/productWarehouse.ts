@@ -115,7 +115,10 @@ export function readProductWarehouseDealsVisibility(
 
 export type ProductWarehouseDealsVisibility = "all" | "own";
 
-/** Шамот в составе изделия — список из задачи 161. */
+/**
+ * Шамот в составе изделия — список из задачи 161. Поле есть только в экземпляре НМОУ
+ * (`!isInstanceRestricted(SMB_INSTANCE_NAVIGATION)`); в остальных экземплярах оно пустое.
+ */
 export const productWarehouseChamotteOptions = ["ШГР-28", "ШГР-35", "ШГР-К", "Лом"] as const;
 export type ProductWarehouseChamotte = (typeof productWarehouseChamotteOptions)[number];
 
@@ -153,7 +156,8 @@ export type ProductWarehouseItem = {
   /** Остаток минус забронированное. */
   availablePieces: number;
   releaseDate: string;
-  chamotte: ProductWarehouseChamotte;
+  /** `null` в экземпляре без шамота (`chamotteEnabled: false`). */
+  chamotte: ProductWarehouseChamotte | null;
   mechanicalDamage: ProductWarehouseDamage;
   hasMeltdowns: boolean;
   /** Н/мм² (МПа); десятичная строка с точкой, без лишних нулей. */
@@ -282,6 +286,8 @@ export type ProductWarehouseBrandOption = {
 };
 
 export type ProductWarehouseResponse = {
+  /** Поле «Шамот в составе» ведётся только в экземпляре НМОУ; решает сервер. */
+  chamotteEnabled: boolean;
   roles: ProductWarehouseRole[];
   /** `own` — менеджер видит только свои брони и отгрузки по ним. */
   dealsVisibility: ProductWarehouseDealsVisibility;
@@ -299,7 +305,8 @@ export type ProductWarehouseItemSubmission = {
   /** Только при внесении выпуска: потом остаток меняют операции реестра. */
   stockPieces?: string;
   releaseDate: string;
-  chamotte: string;
+  /** В экземпляре без шамота не отправляется (или пусто). */
+  chamotte?: string | null;
   mechanicalDamage: string;
   hasMeltdowns: boolean;
   mechanicalStrength: string;
@@ -311,7 +318,7 @@ export type ValidatedProductWarehouseItem = {
   productBrand: string;
   normativeDocument: string | null;
   releaseDate: string;
-  chamotte: ProductWarehouseChamotte;
+  chamotte: ProductWarehouseChamotte | null;
   mechanicalDamage: ProductWarehouseDamage;
   hasMeltdowns: boolean;
   mechanicalStrength: string | null;
@@ -415,18 +422,22 @@ const itemFields = [
 export function validateProductWarehouseItemSubmission(
   input: unknown,
   mode: "create",
+  chamotteEnabled: boolean,
 ): Validation<ValidatedProductWarehouseItem & { stockPieces: number }>;
 export function validateProductWarehouseItemSubmission(
   input: unknown,
   mode: "update",
+  chamotteEnabled: boolean,
 ): Validation<ValidatedProductWarehouseItem>;
 export function validateProductWarehouseItemSubmission(
   input: unknown,
   mode: "create" | "update",
+  chamotteEnabled: boolean,
 ): Validation<ValidatedProductWarehouseItem & { stockPieces?: number }>;
 export function validateProductWarehouseItemSubmission(
   input: unknown,
   mode: "create" | "update",
+  chamotteEnabled: boolean,
 ): Validation<ValidatedProductWarehouseItem & { stockPieces?: number }> {
   if (!isRecord(input)) return { ok: false, errors: ["Заполните позицию склада."] };
   const errors: string[] = [];
@@ -466,10 +477,18 @@ export function validateProductWarehouseItemSubmission(
     errors.push("Укажите дату выпуска.");
   }
 
-  const chamotte = (productWarehouseChamotteOptions as readonly unknown[]).includes(input.chamotte)
-    ? input.chamotte as ProductWarehouseChamotte
-    : undefined;
-  if (chamotte === undefined) errors.push("Выберите шамот в составе.");
+  // Без шамота поле пустое: непустое значение отклоняется, в базе остаётся null.
+  let chamotte: ProductWarehouseChamotte | null | undefined;
+  if (chamotteEnabled) {
+    chamotte = (productWarehouseChamotteOptions as readonly unknown[]).includes(input.chamotte)
+      ? input.chamotte as ProductWarehouseChamotte
+      : undefined;
+    if (chamotte === undefined) errors.push("Выберите шамот в составе.");
+  } else if (input.chamotte === undefined || input.chamotte === null || input.chamotte === "") {
+    chamotte = null;
+  } else {
+    errors.push("Шамот в составе здесь не ведётся.");
+  }
 
   const mechanicalDamage = (productWarehouseDamageOptions as readonly unknown[]).includes(input.mechanicalDamage)
     ? input.mechanicalDamage as ProductWarehouseDamage
@@ -859,6 +878,7 @@ export function readProductWarehouseResponse(
 ): ProductWarehouseResponse | undefined {
   if (
     !isRecord(payload) ||
+    typeof payload.chamotteEnabled !== "boolean" ||
     !Array.isArray(payload.roles) ||
     (payload.dealsVisibility !== "all" && payload.dealsVisibility !== "own") ||
     !Array.isArray(payload.items) ||
@@ -876,6 +896,7 @@ export function readProductWarehouseResponse(
     return undefined;
   }
   return {
+    chamotteEnabled: payload.chamotteEnabled,
     roles: payload.roles,
     dealsVisibility: payload.dealsVisibility,
     items: payload.items,
@@ -896,7 +917,8 @@ function isItem(value: unknown): value is ProductWarehouseItem {
     isCount(value.pendingPieces) &&
     isCount(value.availablePieces) &&
     typeof value.releaseDate === "string" &&
-    (productWarehouseChamotteOptions as readonly unknown[]).includes(value.chamotte) &&
+    // Stored rows may hold either form: whether the field is shown is decided by `chamotteEnabled`, not per row.
+    (value.chamotte === null || (productWarehouseChamotteOptions as readonly unknown[]).includes(value.chamotte)) &&
     (productWarehouseDamageOptions as readonly unknown[]).includes(value.mechanicalDamage) &&
     typeof value.hasMeltdowns === "boolean" &&
     isNullableString(value.mechanicalStrength) &&

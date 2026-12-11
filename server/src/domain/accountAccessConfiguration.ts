@@ -105,6 +105,7 @@ export const nonAdminNavigationItems: AccountNavigationItem[] = [
   "business.warehouse_1c",
   "business.railway_wagons",
   "business.product_warehouse",
+  "business.nomenclature",
   "business.settings",
   "business.dispatcher_form",
 ];
@@ -226,6 +227,8 @@ const capabilitiesByNavigationItem: Record<
   "business.railway_wagons": ["business.view_railway_wagons"],
   // Задача 161: вкладка даёт просмотр, роли внутри неё — уровнем должности.
   "business.product_warehouse": [productWarehouseViewCapability],
+  // Только журнал марок изделий; уровней внутри вкладки нет.
+  "business.nomenclature": ["business.manage_product_brands"],
   "business.settings": ["business.manage_notification_settings"],
   "business.dispatcher_form": [
     "business.submit_dispatcher_forms",

@@ -32,6 +32,7 @@ test("position form edits working tabs while admin rights are managed separately
       "business.warehouse_1c",
       "business.railway_wagons",
       "business.product_warehouse",
+      "business.nomenclature",
       "business.settings",
       "business.user_actions",
       "business.dispatcher_form",
@@ -103,6 +104,8 @@ test("position form edits working tabs while admin rights are managed separately
     Object.keys(navigationAccessLevels),
     ["business.assignments", "business.director_assignments", "business.board_assignments", "business.railway_wagons", "business.product_warehouse", "business.collegium_initiatives", "business.manager_initiatives"],
   );
+  // «Номенклатура» без уровней: сама вкладка даёт журнал марок.
+  assert.equal("business.nomenclature" in navigationAccessLevels, false);
   // Задача 161: роли «Оперативного складского учёта» совмещаются, как у «ЖД Вагонов».
   assert.deepEqual(
     navigationAccessLevels["business.product_warehouse"].options.map(({ id }) => id),

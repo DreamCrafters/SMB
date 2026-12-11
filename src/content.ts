@@ -281,6 +281,12 @@ export const navigationItemsByAccountType: Record<AccountType, NavigationItem[]>
       state: "active",
     },
     {
+      id: "business.nomenclature",
+      label: "Номенклатура",
+      description: "Журнал марок изделий: добавление, правка, объединение и архивирование",
+      state: "active",
+    },
+    {
       id: "business.settings",
       label: "Настройки",
       description: "Способы получения сообщений",

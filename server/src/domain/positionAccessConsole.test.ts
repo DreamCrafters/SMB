@@ -155,6 +155,44 @@ test("the console grants combined roles of the product warehouse as one set (з�
   );
 });
 
+test("the console grants the nomenclature tab without a level and refuses one (brand journal)", async () => {
+  const state = fixture();
+
+  const result = await applyPositionAccess(
+    { navigationItem: "business.nomenclature", positionIds: ["director"], enabled: true },
+    state.dependencies,
+  );
+
+  assert.deepEqual(result, { changedPositions: ["Директор"], notificationAllowed: [] });
+  assert.deepEqual(state.accessCalls[0]?.[0], {
+    navigationItem: "business.nomenclature",
+    positionIds: ["director"],
+    enabled: true,
+  });
+  assert.match(state.events[0]?.summary ?? "", /Номенклатура/u);
+  await assert.rejects(
+    applyPositionAccess(
+      { navigationItem: "business.nomenclature", positionIds: ["director"], enabled: true, accessLevel: "view" },
+      state.dependencies,
+    ),
+    PositionAccessConsoleError,
+  );
+  // An instance lists the tab to give it; one without the section has none.
+  const other = fixture();
+  await assert.rejects(
+    applyPositionAccess(
+      { navigationItem: "business.nomenclature", positionIds: ["director"], enabled: true },
+      { ...other.dependencies, instance: ["business.settings"] },
+    ),
+    PositionAccessConsoleError,
+  );
+  await applyPositionAccess(
+    { navigationItem: "business.nomenclature", positionIds: ["director"], enabled: true },
+    { ...other.dependencies, instance: ["business.settings", "business.nomenclature"] },
+  );
+  assert.equal(other.accessCalls.length, 1);
+});
+
 test("the console grant rolls back when the journal cannot be written", async () => {
   const state = fixture({ failAudit: true });
 

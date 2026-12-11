@@ -4415,7 +4415,15 @@ async function handleLaboratoryRequest({
     url.pathname === laboratoryChemicalAnalysisProtocolPath ||
     laboratoryProtocolPathPattern.test(url.pathname)
   );
+  const isProductBrandJournalPath =
+    url.pathname === "/api/laboratory/product-brands" ||
+    productBrandRecordPathPattern.test(url.pathname) ||
+    productBrandDeletionImpactPathPattern.test(url.pathname);
+  // Журнал марок ведёт и вкладка «Номенклатура»; остальной /api/laboratory/ остаётся за лабораторными правами.
+  const canManageProductBrands = canManageLaboratory ||
+    hasProfileCapability(access.profile, "business.manage_product_brands");
   const canReadLaboratory = canManageLaboratory ||
+    (isProductBrandJournalPath && canManageProductBrands) ||
     (
       canReviewRawMaterialWarehouse &&
       (
@@ -4497,7 +4505,7 @@ async function handleLaboratoryRequest({
     }
 
     if (productBrandDeletionImpactMatch !== null) {
-      if (!canManageLaboratory) {
+      if (!canManageProductBrands) {
         sendJson(res, 403, {
           error: {
             code: "access_denied",
@@ -4529,7 +4537,7 @@ async function handleLaboratoryRequest({
     }
 
     if (productBrandRecordMatch !== null) {
-      if (!canManageLaboratory) {
+      if (!canManageProductBrands) {
         sendJson(res, 403, {
           error: {
             code: "access_denied",
@@ -4711,7 +4719,7 @@ async function handleLaboratoryRequest({
       return;
     }
 
-    if (!canManageLaboratory) {
+    if (!canManageProductBrands) {
       sendJson(res, 403, {
         error: {
           code: "access_denied",
@@ -9792,7 +9800,10 @@ async function handleProductWarehouseRequest({
   const actor = { userId: access.profile.userId, displayName: access.profile.displayName };
   const auditActor = buildAuditActor(access.profile);
 
+  // «Шамот в составе» ведётся только в экземпляре НМОУ (без перечня разделов экземпляра).
+  const chamotteEnabled = !isInstanceRestricted(accessDependencies.config.instance?.navigation);
   const readState = async (): Promise<ProductWarehouseResponse> => ({
+    chamotteEnabled,
     roles,
     dealsVisibility,
     ...await productWarehouse.read({ userId: actor.userId, dealsVisibility }),
@@ -9837,6 +9848,7 @@ async function handleProductWarehouseRequest({
       const validation = validateProductWarehouseItemSubmission(
         await readJsonBody(req),
         route.kind === "items" ? "create" : "update",
+        chamotteEnabled,
       );
       if (!validation.ok) {
         rejectInvalid(validation.errors);
@@ -10152,7 +10164,8 @@ function formatSignedPieces(value: number) {
   return value > 0 ? `+${value}` : String(value);
 }
 
-const productWarehouseItemDetailFields: ReadonlyArray<readonly [string, (item: ProductWarehouseItem) => string]> = [
+/** `null` — поле в этом экземпляре не ведётся и в событие не попадает. */
+const productWarehouseItemDetailFields: ReadonlyArray<readonly [string, (item: ProductWarehouseItem) => string | null]> = [
   ["Марка", (item) => item.productBrand],
   ["Норматив (ГОСТ, ТУ)", (item) => item.normativeDocument || "—"],
   ["Остаток, шт.", (item) => String(item.stockPieces)],
@@ -10166,7 +10179,10 @@ const productWarehouseItemDetailFields: ReadonlyArray<readonly [string, (item: P
 ];
 
 function describeProductWarehouseItemDetails(item: ProductWarehouseItem) {
-  return productWarehouseItemDetailFields.map(([label, read]) => ({ label, value: read(item) }));
+  return productWarehouseItemDetailFields.flatMap(([label, read]) => {
+    const value = read(item);
+    return value === null ? [] : [{ label, value }];
+  });
 }
 
 /** Only the changed fields, «было → стало». */
@@ -10174,7 +10190,7 @@ function describeProductWarehouseItemChanges(before: ProductWarehouseItem, after
   const changes = productWarehouseItemDetailFields.flatMap(([label, read]) => {
     const previous = read(before);
     const next = read(after);
-    return previous === next ? [] : [{ label, value: `${previous} → ${next}` }];
+    return previous === next || previous === null || next === null ? [] : [{ label, value: `${previous} → ${next}` }];
   });
   return changes.length === 0 ? [{ label: "Изменения", value: "Значения не изменились" }] : changes;
 }

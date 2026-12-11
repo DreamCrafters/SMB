@@ -112,6 +112,26 @@ test("the product warehouse exists only in an instance that lists its section (�
   assert.equal(isInstanceApiPath(undefined, "/api/product-warehouse"), true);
 });
 
+test("the brand journal tab brings only its own right and API into an instance without the laboratory", () => {
+  const nomenclature = ["business.nomenclature", "business.settings"] as AccountNavigationItem[];
+  const rights: AccountCapability[] = ["business.manage_product_brands", "business.manage_laboratory_results"];
+  assert.deepEqual(filterInstanceCapabilities(foundation, rights), []);
+  assert.deepEqual(filterInstanceCapabilities(nomenclature, rights), ["business.manage_product_brands"]);
+  assert.equal(isInstanceNavigationItem(foundation, "business.nomenclature"), false);
+  assert.equal(isInstanceNavigationItem(nomenclature, "business.nomenclature"), true);
+  for (const path of ["/api/laboratory/product-brands", "/api/laboratory/product-brands/x", "/api/laboratory/product-brands/x/deletion-impact"]) {
+    assert.equal(isInstanceApiPath(foundation, path), false, path);
+    assert.equal(isInstanceApiPath(nomenclature, path), true, path);
+    assert.equal(isInstanceApiPath(["business.laboratory_results"], path), true, path);
+    assert.equal(isInstanceApiPath(["business.dispatcher_form"], path), true, path);
+  }
+  // Only the journal: the rest of the laboratory stays absent without a laboratory section.
+  for (const path of ["/api/laboratory/results", "/api/laboratory/raw-material-nomenclature", "/api/laboratory/banks", "/api/refractory-wagons"]) {
+    assert.equal(isInstanceApiPath(nomenclature, path), false, path);
+  }
+  assert.equal(isInstanceApiPath(nomenclature, "/api/laboratory/product-brands-extra"), true);
+});
+
 test("a session profile passes the instance gate without touching the stored one", () => {
   const profile = { userId: "u", displayName: "u", accountType: "business_owner", receivedAt: "2026-11-12T00:00:00Z", activeAccess: {
     accountId: "a", accountType: "business_owner", position: "board_chair", positionDisplayName: "Председатель", displayName: "u", scope: { kind: "organization" }, issuedAt: "2026-11-12T00:00:00Z",

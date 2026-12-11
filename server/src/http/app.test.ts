@@ -10982,6 +10982,107 @@ test("product brand journal is the managed source for the journal and every bran
   }
 });
 
+test("the «Номенклатура» tab manages the brand journal and no other laboratory endpoint", async () => {
+  const record = {
+    id: "brand-1", name: "ША-8", description: "", productClass: "", applicationIndustry: "",
+    normativeDocument: "", geometry: "", al2o3: "", fe2o3: "", strength: "",
+    createdAt: "2026-08-07T08:00:00.000Z", updatedAt: "2026-08-07T08:00:00.000Z",
+  };
+  const productBrands = {
+    async acquireReferenceMutationLock() { return async () => undefined; },
+    async list() { return ["ША-8"]; },
+    async resolveReferences(references: unknown) { return { ok: true, references }; },
+    async listRecords() { return [record]; },
+    async createRecord() { return record; },
+    async updateRecord() { return { before: record, record }; },
+    async readDeletionImpact() { return { usageCount: 0 }; },
+    async listMergeAliases() { return []; },
+    async deleteRecord() {
+      return { sourceId: "brand-1", sourceName: "ША-8", replacementId: "brand-2", replacementName: "ШБ-5", updatedRecords: 0 };
+    },
+  } as unknown as ProductBrandsRepository;
+  const body = JSON.stringify({
+    name: "ША-8", description: "", productClass: "", applicationIndustry: "",
+    normativeDocument: "", geometry: "", al2o3: "", fe2o3: "", strength: "",
+  });
+  const brandCalls = (baseUrl: string, headers: Record<string, string>) => [
+    ["GET", "/api/laboratory/product-brands", undefined],
+    ["POST", "/api/laboratory/product-brands", body],
+    ["PATCH", "/api/laboratory/product-brands/brand-1", body],
+    ["GET", "/api/laboratory/product-brands/brand-1/deletion-impact", undefined],
+    ["DELETE", "/api/laboratory/product-brands/brand-1", JSON.stringify({ replacementId: "brand-2" })],
+  ].map(async ([method, path, payload]) => (await fetch(`${baseUrl}${path}`, {
+    method, headers, ...(payload === undefined ? {} : { body: payload }),
+  })).status);
+  const otherLaboratoryPaths = [
+    "/api/laboratory/results", "/api/laboratory/verification-journal",
+    "/api/laboratory/raw-material-nomenclature", "/api/laboratory/raw-material-warehouse",
+  ];
+
+  const run = async (
+    capabilities: ServerUserProfile["activeAccess"]["capabilities"],
+    navigationItems: ServerUserProfile["activeAccess"]["navigationItems"],
+    check: (baseUrl: string, headers: Record<string, string>) => Promise<void>,
+    instance?: ServerConfig["instance"],
+  ) => {
+    const base = buildProductionProfile("business_owner");
+    const profile: ServerUserProfile = { ...base, activeAccess: { ...base.activeAccess, capabilities, navigationItems } };
+    const server = createApiServer({
+      config: { ...productionConfig, ...(instance === undefined ? {} : { instance }) },
+      dispatcherSubmissions,
+      authService: buildAuthService({ profile }),
+      productionBrands: productBrands,
+      productBrandJournal: productBrands,
+      audit: { async record() {}, async listReport() { throw new Error("not used"); } },
+      databaseTransaction: { async run(operation) { return operation(); } },
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      await check(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, {
+        "Content-Type": "application/json",
+        Cookie: `${productionConfig.session.cookieName}=prod-session`,
+      });
+    } finally {
+      server.close();
+      await once(server, "close");
+    }
+  };
+
+  // The tab alone keeps the journal: every brand endpoint answers, every other laboratory one refuses.
+  await run(["business.manage_product_brands"], ["business.nomenclature"], async (baseUrl, headers) => {
+    assert.deepEqual(await Promise.all(brandCalls(baseUrl, headers)), [200, 201, 200, 200, 200]);
+    for (const path of otherLaboratoryPaths) {
+      assert.equal((await fetch(`${baseUrl}${path}`, { headers })).status, 403, path);
+    }
+  });
+  // Without the capability the journal stays closed to a position that has no laboratory right either.
+  await run(["business.view_notifications"], ["business.nomenclature"], async (baseUrl, headers) => {
+    assert.deepEqual(await Promise.all(brandCalls(baseUrl, headers)), [403, 403, 403, 403, 403]);
+  });
+  // A viewer of laboratory results never had the journal, and the new tab does not change that.
+  await run(["business.view_laboratory_results"], ["business.laboratory_results"], async (baseUrl, headers) => {
+    assert.deepEqual(await Promise.all(brandCalls(baseUrl, headers)), [403, 403, 403, 403, 403]);
+  });
+  // The laboratory right keeps working as before.
+  await run(["business.manage_laboratory_results"], ["business.laboratory_results"], async (baseUrl, headers) => {
+    assert.deepEqual(await Promise.all(brandCalls(baseUrl, headers)), [200, 201, 200, 200, 200]);
+  });
+
+  // An instance with only «Номенклатура» reaches the brand journal and no other laboratory address.
+  const nomenclatureOnly = { navigation: ["business.nomenclature", "business.settings"] } as ServerConfig["instance"];
+  await run(["business.manage_product_brands"], ["business.nomenclature"], async (baseUrl, headers) => {
+    assert.deepEqual(await Promise.all(brandCalls(baseUrl, headers)), [200, 201, 200, 200, 200]);
+    for (const path of otherLaboratoryPaths) {
+      assert.equal((await fetch(`${baseUrl}${path}`, { headers })).status, 404, path);
+    }
+  }, nomenclatureOnly);
+  // An instance without the section has no brand journal at all.
+  await run(["business.manage_product_brands"], ["business.nomenclature"], async (baseUrl, headers) => {
+    assert.deepEqual(await Promise.all(brandCalls(baseUrl, headers)), [404, 404, 404, 404, 404]);
+  }, { navigation: ["business.settings"] } as ServerConfig["instance"]);
+});
+
 test("production brand selector API is read-only outside the laboratory journal", async () => {
   const profile = buildProductionProfile("dispatcher");
   const productionBrands: ProductionBrandsDataSource = {
@@ -17707,7 +17808,7 @@ test("another organization's instance has no NMOU sections in profiles, catalogs
       assert.equal(profile.activeAccess.capabilities.includes(absent), false, absent);
     }
     // The API of an absent module answers as a missing address, before any right is checked.
-    for (const path of ["/api/business/overview", "/api/dispatcher/submissions", "/api/laboratory/results", "/api/refractory-wagons", "/api/railway-wagons", "/api/manager-initiatives", "/api/manager-initiative-meetings", "/api/manager-initiative-settings", "/api/manager-initiative-effect-groups/x", "/api/collegium-initiatives"]) {
+    for (const path of ["/api/business/overview", "/api/dispatcher/submissions", "/api/laboratory/results", "/api/laboratory/product-brands", "/api/refractory-wagons", "/api/railway-wagons", "/api/manager-initiatives", "/api/manager-initiative-meetings", "/api/manager-initiative-settings", "/api/manager-initiative-effect-groups/x", "/api/collegium-initiatives"]) {
       assert.equal((await fetch(`${baseUrl}${path}`, { headers: owner })).status, 404, path);
     }
 
@@ -17747,7 +17848,7 @@ test("another organization's instance has no NMOU sections in profiles, catalogs
     const { profile } = await (await fetch(`${baseUrl}/api/access/profile`, { headers: owner })).json() as { profile: ServerUserProfile };
     assert.ok(profile.activeAccess.navigationItems.includes("business.overview"));
     const admin = { "X-SMB-Dev-Session": await createDevSession(baseUrl, "admin") };
-    assert.equal((await (await fetch(`${baseUrl}/api/navigation-order`, { headers: admin })).json() as { navigationOrder: string[] }).navigationOrder.length, 26);
+    assert.equal((await (await fetch(`${baseUrl}/api/navigation-order`, { headers: admin })).json() as { navigationOrder: string[] }).navigationOrder.length, 27);
     assert.equal((await (await fetch(`${baseUrl}/api/admin/database`, { headers: admin })).json() as { tables: unknown[] }).tables.length, 1);
     const adminProfile = await (await fetch(`${baseUrl}/api/access/profile`, { headers: admin })).json() as { profile: ServerUserProfile };
     assert.ok(adminProfile.profile.activeAccess.capabilities.includes("platform.manage_incident_locations"));
@@ -18126,6 +18227,8 @@ test("product warehouse: roles of the regulation gate output, reservations and w
     const viewerBody = await (await send("viewer", "")).json() as ProductWarehouseResponse;
     assert.deepEqual([viewerBody.roles, viewerBody.dealsVisibility, viewerBody.brandOptions], [[], "all", []]);
     assert.equal(viewerBody.movements[0]?.id, "movement-1");
+    // The NMOU instance keeps chamotte: the state says so and an output without it is refused.
+    assert.equal(viewerBody.chamotteEnabled, true);
     assert.ok(calls.includes("read:viewer:all"));
     for (const [path, method, body] of [
       ["/items", "POST", output],
@@ -18231,4 +18334,101 @@ test("product warehouse: roles of the regulation gate output, reservations and w
     server.close();
     await once(server, "close");
   }
+});
+
+test("product warehouse: chamotte is kept only in the NMOU instance and stays empty in another organization's one (задача 161)", async () => {
+  const profile = buildProductionProfile("business_owner");
+  const otk: ServerUserProfile = {
+    ...profile,
+    activeAccess: {
+      ...profile.activeAccess,
+      capabilities: ["business.view_product_warehouse", "business.enter_product_warehouse_output"],
+      navigationItems: ["business.product_warehouse"],
+    },
+  };
+  const authService: AuthSessionService = {
+    async login() { return { ok: false }; },
+    async readSession(sessionId) {
+      return { sessionId, expiresAt: "2099-01-01T00:00:00.000Z", profile: otk };
+    },
+    async deleteSession() {},
+  };
+  const stored: Array<string | null> = [];
+  const item = (chamotte: ProductWarehouseItem["chamotte"]): ProductWarehouseItem => ({
+    id: "item-1", productBrand: "ШСУ-35", normativeDocument: "", stockPieces: 100, reservedPieces: 0,
+    pendingPieces: 0, availablePieces: 100, releaseDate: "2026-12-01", chamotte, mechanicalDamage: "Нет",
+    hasMeltdowns: false, mechanicalStrength: null, piecesPerPallet: null, palletWeight: null,
+    createdByDisplayName: "ОТК", createdAt: "2026-12-09T08:00:00.000Z",
+    updatedByDisplayName: "ОТК", updatedAt: "2026-12-09T08:00:00.000Z",
+  });
+  const movement: ProductWarehouseMovement = {
+    id: "movement-1", itemId: "item-1", kind: "receipt", changePieces: 100, stockAfterPieces: 100,
+    reservationId: null, companyName: "", reservationRemainingPieces: null, documentNumber: "",
+    documentDate: null, comment: "", productBrand: "ШСУ-35", normativeDocument: "", releaseDate: "2026-12-01",
+    createdByDisplayName: "ОТК", createdAt: "2026-12-09T09:00:00.000Z",
+  };
+  const repository = {
+    async read() {
+      return { items: [item(stored.at(-1) as ProductWarehouseItem["chamotte"] ?? null)], reservations: [], companies: [], movements: [] };
+    },
+    async listBrandOptions() { return []; },
+    async createItem({ item: created }: { item: { chamotte: string | null } }) {
+      stored.push(created.chamotte);
+      return { item: item(created.chamotte as ProductWarehouseItem["chamotte"]), movement };
+    },
+  } as unknown as ProductWarehouseRepository;
+  const output = {
+    productBrand: "ШСУ-35", normativeDocument: "", stockPieces: "100", releaseDate: "2026-12-01",
+    mechanicalDamage: "Нет", hasMeltdowns: false, mechanicalStrength: "", piecesPerPallet: "", palletWeight: "",
+  };
+  const run = async (
+    instance: ServerConfig["instance"],
+    check: (send: (body: unknown, method?: string) => Promise<Response>) => Promise<void>,
+  ) => {
+    const server = createApiServer({
+      config: { ...productionConfig, ...(instance === undefined ? {} : { instance }) },
+      dispatcherSubmissions, referenceDataSource: emptyReferenceDataSource, authService,
+      productWarehouse: repository,
+      productionBrands: {
+        async list() { return ["ШСУ-35"]; },
+        async resolveReferences(references) { return { ok: true, references }; },
+      },
+      audit: { async record() {}, async listReport() { throw new Error("unused"); } },
+      databaseTransaction: { async run(operation) { return operation(); } },
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/product-warehouse`;
+    try {
+      await check((body, method = "POST") => fetch(method === "GET" ? baseUrl : `${baseUrl}/items`, {
+        method,
+        headers: { "Content-Type": "application/json", Cookie: `${productionConfig.session.cookieName}=otk` },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }));
+    } finally {
+      server.close();
+      await once(server, "close");
+    }
+  };
+
+  // NMOU: chamotte is required, as before.
+  await run(undefined, async (send) => {
+    assert.equal(((await (await send(undefined, "GET")).json()) as ProductWarehouseResponse).chamotteEnabled, true);
+    assert.equal((await send(output)).status, 400);
+    assert.equal((await send({ ...output, chamotte: "ШГР-35" })).status, 201);
+  });
+  assert.deepEqual(stored, ["ШГР-35"]);
+
+  // Another organization's instance: no chamotte in the state, an empty field is stored as null, a value is refused.
+  stored.length = 0;
+  await run({ navigation: ["business.product_warehouse"] } as ServerConfig["instance"], async (send) => {
+    const state = (await (await send(undefined, "GET")).json()) as ProductWarehouseResponse;
+    assert.equal(state.chamotteEnabled, false);
+    assert.equal(state.items[0]?.chamotte, null);
+    assert.equal((await send(output)).status, 201);
+    assert.equal((await send({ ...output, chamotte: "" })).status, 201);
+    assert.equal((await send({ ...output, chamotte: "ШГР-35" })).status, 400);
+    assert.equal((await send({ ...output, chamotte: "Лом" })).status, 400);
+  });
+  assert.deepEqual(stored, [null, null]);
 });

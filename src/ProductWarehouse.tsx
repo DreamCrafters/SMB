@@ -432,6 +432,7 @@ export function ProductWarehouseWorkspace({ onShowToast }: { onShowToast: ShowTo
           ) : null}
           <ProductWarehouseItemsTable
             canSelect={canReserve}
+            chamotteEnabled={data?.chamotteEnabled ?? false}
             items={visibleItems}
             selection={selection}
             totalCount={data?.items.length ?? 0}
@@ -691,6 +692,7 @@ function ProductWarehouseHeading({ roles, ownOnly }: { roles: readonly ProductWa
 
 function ProductWarehouseItemsTable({
   canSelect,
+  chamotteEnabled,
   items,
   selection,
   totalCount,
@@ -699,6 +701,7 @@ function ProductWarehouseItemsTable({
   onToggle,
 }: {
   canSelect: boolean;
+  chamotteEnabled: boolean;
   items: ProductWarehouseItem[];
   selection: Selection;
   totalCount: number;
@@ -729,7 +732,8 @@ function ProductWarehouseItemsTable({
         columns={[
           ...(canSelect ? ["select" as const] : []),
           "brand", "normative", "stock", "reserved", "pending", "available", "releaseDate",
-          "chamotte", "damage", "meltdowns", "strength", "palletPieces", "palletWeight",
+          ...(chamotteEnabled ? ["chamotte" as const] : []),
+          "damage", "meltdowns", "strength", "palletPieces", "palletWeight",
         ]}
         className="data-table product-warehouse-table"
       >
@@ -743,7 +747,7 @@ function ProductWarehouseItemsTable({
             <TableHeader>На подтверждении, шт.</TableHeader>
             <TableHeader>Доступно, шт.</TableHeader>
             <TableHeader>Дата выпуска</TableHeader>
-            <TableHeader>Шамот в составе</TableHeader>
+            {chamotteEnabled ? <TableHeader>Шамот в составе</TableHeader> : null}
             <TableHeader>Механические повреждения</TableHeader>
             <TableHeader>Выплавки</TableHeader>
             <TableHeader>Механическая прочность, Н/мм²</TableHeader>
@@ -806,7 +810,7 @@ function ProductWarehouseItemsTable({
                   {formatPieces(item.availablePieces)}
                 </TableCell>
                 <TableCell>{formatDate(item.releaseDate)}</TableCell>
-                <TableCell>{item.chamotte}</TableCell>
+                {chamotteEnabled ? <TableCell>{item.chamotte ?? "—"}</TableCell> : null}
                 <TableCell>{item.mechanicalDamage}</TableCell>
                 <TableCell>{item.hasMeltdowns ? "Да" : "Нет"}</TableCell>
                 <TableCell className="product-warehouse-number">{formatDecimal(item.mechanicalStrength)}</TableCell>
@@ -828,7 +832,7 @@ function ProductWarehouseItemsTable({
             <TableCell className="product-warehouse-number">{formatPieces(totals.pending)}</TableCell>
             <TableCell className="product-warehouse-number">{formatPieces(totals.available)}</TableCell>
             <TableCell />
-            <TableCell />
+            {chamotteEnabled ? <TableCell /> : null}
             <TableCell />
             <TableCell />
             <TableCell />
@@ -1171,7 +1175,7 @@ function ItemCard({
           ["Забронировано, шт.", formatPieces(item.reservedPieces)],
           ["На подтверждении, шт.", formatPieces(item.pendingPieces)],
           ["Доступно для брони, шт.", formatPieces(item.availablePieces)],
-          ["Шамот в составе", item.chamotte],
+          ...(data.chamotteEnabled ? [["Шамот в составе", item.chamotte ?? "—"] as [string, string]] : []),
           ["Механические повреждения", item.mechanicalDamage],
           ["Выплавки", item.hasMeltdowns ? "Да" : "Нет"],
           ["Механическая прочность, Н/мм² (МПа)", formatDecimal(item.mechanicalStrength)],
@@ -1267,8 +1271,12 @@ function ItemForm({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const submission = toItemSubmission(draft, isCreate);
-    const validation = validateProductWarehouseItemSubmission(submission, isCreate ? "create" : "update");
+    const submission = toItemSubmission(draft, isCreate, data.chamotteEnabled);
+    const validation = validateProductWarehouseItemSubmission(
+      submission,
+      isCreate ? "create" : "update",
+      data.chamotteEnabled,
+    );
     if (!validation.ok) {
       onInvalid(validation.errors.join(" "));
       return;
@@ -1336,18 +1344,20 @@ function ItemForm({
                 onChange={(event) => update({ releaseDate: event.currentTarget.value })}
               />
             </label>
-            <label className="admin-db-editor-field">
-              <span>Шамот в составе</span>
-              <select
-                value={draft.chamotte}
-                onChange={(event) => update({ chamotte: event.currentTarget.value })}
-              >
-                <option value="">Выберите</option>
-                {productWarehouseChamotteOptions.map((option) => (
-                  <option key={option} value={option}>{option}</option>
-                ))}
-              </select>
-            </label>
+            {data.chamotteEnabled ? (
+              <label className="admin-db-editor-field">
+                <span>Шамот в составе</span>
+                <select
+                  value={draft.chamotte}
+                  onChange={(event) => update({ chamotte: event.currentTarget.value })}
+                >
+                  <option value="">Выберите</option>
+                  {productWarehouseChamotteOptions.map((option) => (
+                    <option key={option} value={option}>{option}</option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             <label className="admin-db-editor-field">
               <span>Механические повреждения</span>
               <select
@@ -2201,7 +2211,7 @@ function toItemDraft(item: ProductWarehouseItem): ItemDraft {
     normativeDocument: item.normativeDocument,
     stockPieces: "",
     releaseDate: item.releaseDate,
-    chamotte: item.chamotte,
+    chamotte: item.chamotte ?? "",
     mechanicalDamage: item.mechanicalDamage,
     hasMeltdowns: item.hasMeltdowns ? "yes" : "no",
     mechanicalStrength: item.mechanicalStrength?.replace(".", ",") ?? "",
@@ -2210,13 +2220,17 @@ function toItemDraft(item: ProductWarehouseItem): ItemDraft {
   };
 }
 
-function toItemSubmission(draft: ItemDraft, withQuantity: boolean): ProductWarehouseItemSubmission {
+function toItemSubmission(
+  draft: ItemDraft,
+  withQuantity: boolean,
+  chamotteEnabled: boolean,
+): ProductWarehouseItemSubmission {
   return {
     productBrand: draft.productBrand,
     normativeDocument: draft.normativeDocument,
     ...(withQuantity ? { stockPieces: draft.stockPieces } : {}),
     releaseDate: draft.releaseDate,
-    chamotte: draft.chamotte,
+    ...(chamotteEnabled ? { chamotte: draft.chamotte } : {}),
     mechanicalDamage: draft.mechanicalDamage,
     hasMeltdowns: draft.hasMeltdowns === "yes",
     mechanicalStrength: draft.mechanicalStrength,
@@ -2227,6 +2241,7 @@ function toItemSubmission(draft: ItemDraft, withQuantity: boolean): ProductWareh
 
 function readData(result: Extract<ProductWarehouseResult, { status: "ready" }>): ProductWarehouseResponse {
   return {
+    chamotteEnabled: result.chamotteEnabled,
     roles: result.roles,
     dealsVisibility: result.dealsVisibility,
     items: result.items,

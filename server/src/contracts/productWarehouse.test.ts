@@ -34,7 +34,7 @@ const characteristics = {
 const output = { ...characteristics, stockPieces: "1 200" };
 
 test("an OTK output keeps every field of appendix A in its canonical form", () => {
-  const result = validateProductWarehouseItemSubmission(output, "create");
+  const result = validateProductWarehouseItemSubmission(output, "create", true);
   assert.deepEqual(result.ok ? result.value : result.errors, {
     productBrand: "ШСУ-35",
     normativeDocument: "ГОСТ 390-96",
@@ -48,10 +48,10 @@ test("an OTK output keeps every field of appendix A in its canonical form", () =
     palletWeight: "1.2",
   });
   // After the output the stock changes only through the register, so an edit carries no quantity.
-  const edit = validateProductWarehouseItemSubmission(characteristics, "update");
+  const edit = validateProductWarehouseItemSubmission(characteristics, "update", true);
   assert.equal(edit.ok && !("stockPieces" in edit.value), true);
-  assert.equal(validateProductWarehouseItemSubmission(output, "update").ok, false);
-  assert.equal(validateProductWarehouseItemSubmission(characteristics, "create").ok, false);
+  assert.equal(validateProductWarehouseItemSubmission(output, "update", true).ok, false);
+  assert.equal(validateProductWarehouseItemSubmission(characteristics, "create", true).ok, false);
 });
 
 test("optional item fields may stay empty; the lists, the quantity and the date may not", () => {
@@ -61,7 +61,7 @@ test("optional item fields may stay empty; the lists, the quantity and the date 
     mechanicalStrength: "",
     piecesPerPallet: "",
     palletWeight: "",
-  }, "create");
+  }, "create", true);
   assert.deepEqual(
     empty.ok
       ? [empty.value.normativeDocument, empty.value.mechanicalStrength, empty.value.piecesPerPallet, empty.value.palletWeight]
@@ -94,13 +94,29 @@ test("optional item fields may stay empty; the lists, the quantity and the date 
     ["normativeDocument", "Г".repeat(256)],
   ] as const) {
     assert.equal(
-      validateProductWarehouseItemSubmission({ ...output, [field]: value }, "create").ok,
+      validateProductWarehouseItemSubmission({ ...output, [field]: value }, "create", true).ok,
       false,
       `${field}=${String(value)}`,
     );
   }
-  assert.equal(validateProductWarehouseItemSubmission({ ...output, extra: 1 }, "create").ok, false);
-  assert.equal(validateProductWarehouseItemSubmission(null, "create").ok, false);
+  assert.equal(validateProductWarehouseItemSubmission({ ...output, extra: 1 }, "create", true).ok, false);
+  assert.equal(validateProductWarehouseItemSubmission(null, "create", true).ok, false);
+});
+
+test("without chamotte the field stays empty and is stored as null", () => {
+  const { chamotte: _chamotte, ...withoutField } = output;
+  const { chamotte: _unused, ...characteristicsWithoutField } = characteristics;
+  for (const value of [withoutField, { ...output, chamotte: "" }, { ...output, chamotte: null }]) {
+    const result = validateProductWarehouseItemSubmission(value, "create", false);
+    assert.equal(result.ok && result.value.chamotte, null);
+  }
+  const edit = validateProductWarehouseItemSubmission(characteristicsWithoutField, "update", false);
+  assert.equal(edit.ok && edit.value.chamotte, null);
+  // A value for a field the instance does not keep is refused, not silently dropped.
+  for (const chamotte of ["ШГР-35", "ШГР-40", " ", 5]) {
+    assert.equal(validateProductWarehouseItemSubmission({ ...output, chamotte }, "create", false).ok, false, String(chamotte));
+  }
+  assert.equal(validateProductWarehouseItemSubmission({ ...output, chamotte: "" }, "create", true).ok, false);
 });
 
 test("decimals accept a comma, drop trailing zeros and respect the precision and the limit", () => {
@@ -256,6 +272,7 @@ test("one company in another case, spacing or with «ё» is the same company", 
 
 test("the client reads only a well-formed state", () => {
   const state = {
+    chamotteEnabled: true,
     roles: ["sales"],
     dealsVisibility: "own",
     items: [{
@@ -282,6 +299,13 @@ test("the client reads only a well-formed state", () => {
     readProductWarehouseResponse({ ...state, items: [{ ...state.items[0], chamotte: "ШГР-40" }] }),
     undefined,
   );
+  // Без шамота позиция хранит null. Строка со старым значением (данные из другого режима) не ломает весь ответ:
+  // показывать ли поле, решает `chamotteEnabled`, а не отдельная строка.
+  const withoutChamotte = { ...state, chamotteEnabled: false, items: [{ ...state.items[0], chamotte: null }] };
+  assert.deepEqual(readProductWarehouseResponse(withoutChamotte), withoutChamotte);
+  assert.deepEqual(readProductWarehouseResponse({ ...withoutChamotte, items: state.items }), { ...withoutChamotte, items: state.items });
+  assert.deepEqual(readProductWarehouseResponse({ ...state, items: withoutChamotte.items }), { ...state, items: withoutChamotte.items });
+  assert.equal(readProductWarehouseResponse({ ...state, chamotteEnabled: undefined }), undefined);
   assert.equal(readProductWarehouseResponse({ ...state, movements: [{ ...state.movements[0], kind: "transfer" }] }), undefined);
   assert.equal(readProductWarehouseResponse({ ...state, brandOptions: undefined }), undefined);
 });

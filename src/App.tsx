@@ -330,6 +330,9 @@ const RailwayWagonsWorkspace = lazy(() =>
 const ProductWarehouseWorkspace = lazy(() =>
   import("./ProductWarehouse").then((module) => ({ default: module.ProductWarehouseWorkspace })),
 );
+const ProductNomenclatureWorkspace = lazy(() =>
+  import("./ProductBrandJournal").then((module) => ({ default: module.ProductNomenclatureWorkspace })),
+);
 const AdminNotificationSettingsWorkspace = lazy(() =>
   import("./NotificationSettings").then((module) => ({ default: module.AdminNotificationSettingsWorkspace })),
 );
@@ -359,6 +362,7 @@ type BusinessTab =
   | "warehouse_1c"
   | "railway_wagons"
   | "product_warehouse"
+  | "nomenclature"
   | "settings"
   | "user_actions"
   | "dispatcher_form";
@@ -385,6 +389,7 @@ const navigationByBusinessTab: Record<BusinessTab, AccountNavigationItem> = {
   warehouse_1c: "business.warehouse_1c",
   railway_wagons: "business.railway_wagons",
   product_warehouse: "business.product_warehouse",
+  nomenclature: "business.nomenclature",
   settings: "business.settings",
   user_actions: "business.user_actions",
   dispatcher_form: "business.dispatcher_form",
@@ -790,6 +795,8 @@ function getBusinessTabForNavigationItem(item: NavigationItem): BusinessTab | un
       return "railway_wagons";
     case "business.product_warehouse":
       return "product_warehouse";
+    case "business.nomenclature":
+      return "nomenclature";
     case "business.settings":
       return "settings";
     case "business.user_actions":
@@ -3430,6 +3437,9 @@ function RoleWorkspace({
   }
   if (effectiveOwnerTab === "product_warehouse") {
     return <ProductWarehouseWorkspace onShowToast={onShowToast} />;
+  }
+  if (effectiveOwnerTab === "nomenclature") {
+    return <ProductNomenclatureWorkspace onShowToast={onShowToast} />;
   }
   if (effectiveOwnerTab === "settings") {
     return (
