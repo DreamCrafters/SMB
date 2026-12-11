@@ -7,10 +7,12 @@
 # очищает сессии и применяет миграции текущего checkout.
 #
 # Использование:
-#   npm run db:pull-production [-- --source test] [-- --direct] [-- --keep-dump]
+#   npm run db:pull-production [-- --source test] [-- --keep-dump]
 #   --source production|test  чья БД копируется (по умолчанию production)
-#   --direct                  подключаться к Jino без прокси 127.0.0.1:10900
 #   --keep-dump               оставить сжатую выгрузку (каталог печатается)
+#
+# Маршрут SSH задаёт ~/.ssh/config этого Mac (сейчас — напрямую в обход VPN, см.
+# docs/local-server-run.md); скрипт делает обычное подключение `ssh`.
 #
 # Безопасность: в production ничего не пишется; пароли и строки подключения не
 # печатаются; локальный server/.env обязан указывать на 127.0.0.1/localhost и не
@@ -18,15 +20,12 @@
 set -euo pipefail
 
 SSH_HOST="${SMB_JINO_SSH_HOST:-584e7697571.hosting.myjino.ru}"
-PROXY_PORT="${SMB_JINO_PROXY_PORT:-10900}"
 SOURCE="production"
-DIRECT=0
 KEEP_DUMP=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --source) SOURCE="${2:-}"; shift 2 ;;
-    --direct) DIRECT=1; shift ;;
     --keep-dump) KEEP_DUMP=1; shift ;;
     *) echo "Неизвестный параметр: $1" >&2; exit 2 ;;
   esac
@@ -89,10 +88,6 @@ done
 ROOT_PASSWORD="$(cd "$ROOT_DIR" && docker compose exec -T mariadb printenv MARIADB_ROOT_PASSWORD)"
 
 # --- 3. Одно подключение к Jino -----------------------------------------------
-if [[ "$DIRECT" -eq 0 ]] && ! nc -z -G 1 127.0.0.1 "$PROXY_PORT" >/dev/null 2>&1; then
-  die "прокси Jino (127.0.0.1:$PROXY_PORT) не запущен, а с домашнего адреса Jino отклоняет SSH. Включите «Прокси Jino через VPN» в меню SMB Jino Deploy или запустите с --direct, если блокировку сняли."
-fi
-
 DUMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/smb-production-copy.XXXXXX")"
 chmod 700 "$DUMP_DIR"
 DUMP_FILE="$DUMP_DIR/$SOURCE.sql.gz"
