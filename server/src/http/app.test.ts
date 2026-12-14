@@ -6072,7 +6072,7 @@ test("admin dispatcher import API previews and executes for admin sessions", asy
       assert.equal(previewResponse.status, 200);
       assert.equal(executeResponse.status, 200);
       assert.equal(previewCalls, 1);
-      assert.equal(submittedByAccountId, "dev-access-admin");
+      assert.equal(submittedByAccountId, "dev-access-administrator");
     },
     dispatcherSubmissions,
     emptyReferenceDataSource,
@@ -6203,7 +6203,7 @@ test("admin database API forwards update and delete mutations for admin sessions
     values: {
       summary: "updated",
     },
-    changedByAccountId: "dev-access-admin",
+    changedByAccountId: "dev-access-administrator",
     allowProtectedAccounts: false,
   });
   assert.deepEqual(deletePayload, {
@@ -6480,9 +6480,9 @@ test("admin database API merges two rows through an audited server action", asyn
     auditEvents.find((event) => event.action === "data.update"),
     {
       actor: {
-        accountId: "dev-access-admin",
-        userId: "dev-user-admin",
-        displayName: "Dev administrator",
+        accountId: "dev-access-administrator",
+        userId: "dev-user-administrator",
+        displayName: "Dev: Администратор",
         positionDisplayName: "Администратор",
       },
       category: "data_change",
@@ -6563,7 +6563,7 @@ test("admin database API does not disable the current administrator", async () =
             "X-SMB-Dev-Session": sessionId,
           },
           body: JSON.stringify({
-            primaryKey: { id: "dev-user-admin" },
+            primaryKey: { id: "dev-user-administrator" },
             values: { status: "suspended" },
           }),
         },
@@ -7599,11 +7599,11 @@ test("only original admin can change a working tab for multiple positions", asyn
   }]);
   assert.deepEqual(actors, [
     {
-      userId: "dev-user-admin",
+      userId: "dev-user-administrator",
       isDevRootAdmin: true,
     },
     {
-      userId: "dev-user-admin",
+      userId: "dev-user-administrator",
       isDevRootAdmin: true,
     },
   ]);
@@ -9560,7 +9560,7 @@ test("admin accounts API deletes another account but not the current account", a
       method: "DELETE",
       headers: { "X-SMB-Dev-Session": sessionId },
     });
-    const selfResponse = await fetch(`${baseUrl}/api/admin/accounts/dev-user-admin`, {
+    const selfResponse = await fetch(`${baseUrl}/api/admin/accounts/dev-user-administrator`, {
       method: "DELETE",
       headers: { "X-SMB-Dev-Session": sessionId },
     });
@@ -17306,7 +17306,7 @@ for (const isRootAdmin of [false, true]) {
 test("delegated dev session cannot inherit root from a colliding production user ID", async () => {
   const repository: AccountsRepository = { ...accounts,
     async listPositions() { return [{ id: "delegated-dev", displayName: "Управление аккаунтами", accountType: "business_owner", navigationItems: ["admin.accounts"], capabilities: ["platform.manage_users", "platform.manage_access"], boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: false, isProtected: false, hasAdminRights: true, usageCount: 0, createdAt: "2026-09-23T00:00:00Z" }]; },
-    async listAccounts() { return [{ ...adminAccount, userId: "dev-user-owner", isRootAdmin: true }]; },
+    async listAccounts() { return [{ ...adminAccount, userId: "dev-user-delegated-dev", isRootAdmin: true }]; },
   };
   await withApiServer(async baseUrl => {
     const sessionResponse = await fetch(`${baseUrl}/api/dev/access-session`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position: "delegated-dev" }) });
@@ -17397,7 +17397,7 @@ test("concrete account preview uses live target identity, permissions and admini
 test("a delegated dev preview cannot inherit impersonation from a colliding production root ID", async () => {
   const repository: AccountsRepository = { ...accounts,
     async listPositions() { return [{ id: "delegated-preview", displayName: "Предпросмотр", accountType: "business_owner", navigationItems: ["admin.account_preview"], capabilities: [], boardAssignmentAccess: "none", railwayWagonAccess: "none", assignmentInboxAccess: "none", collegiumInitiativeAccess: "none", managerInitiativeAccess: "none", showOverviewVisitors: false, isProtected: false, hasAdminRights: false, usageCount: 0, createdAt: "2026-09-24T00:00:00Z" }]; },
-    async listAccounts() { return [{ ...adminAccount, userId: "dev-user-owner", isRootAdmin: true }]; },
+    async listAccounts() { return [{ ...adminAccount, userId: "dev-user-delegated-preview", isRootAdmin: true }]; },
   };
   await withApiServer(async baseUrl => {
     const session = await fetch(`${baseUrl}/api/dev/access-session`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position: "delegated-preview" }) });

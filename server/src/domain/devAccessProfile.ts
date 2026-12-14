@@ -142,16 +142,21 @@ export function buildDefaultDevAccessOptions(): DevAccessOption[] {
 
 export function buildDevProfile(option: DevAccessOption, issuedAt: string) {
   const { accountType } = option;
+  // Each chosen position is its own test person: rules such as "another
+  // employee confirms your request" must hold in test as they do in production.
+  const userId = `dev-user-${option.position}`;
+  const displayName = `Dev: ${option.positionDisplayName}`;
+  const accountId = `dev-access-${option.position}`;
   const receivedAt = new Date().toISOString();
   const capabilities = option.capabilities;
 
   if (accountType === "admin") {
     return {
-      userId: "dev-user-admin",
-      displayName: "Dev administrator",
+      userId,
+      displayName,
       accountType,
       activeAccess: {
-        accountId: "dev-access-admin",
+        accountId,
         accountType,
         position: option.position,
         positionDisplayName: option.positionDisplayName,
@@ -169,11 +174,11 @@ export function buildDevProfile(option: DevAccessOption, issuedAt: string) {
 
   if (accountType === "business_owner") {
     return {
-      userId: "dev-user-owner",
-      displayName: "Dev business owner",
+      userId,
+      displayName,
       accountType,
       activeAccess: {
-        accountId: "dev-access-owner",
+        accountId,
         accountType,
         position: option.position,
         positionDisplayName: option.positionDisplayName,
@@ -195,11 +200,11 @@ export function buildDevProfile(option: DevAccessOption, issuedAt: string) {
     ).toISOString();
 
     return {
-      userId: "dev-user-dispatcher",
-      displayName: "Dev dispatcher",
+      userId,
+      displayName,
       accountType,
       activeAccess: {
-        accountId: "dev-access-dispatcher",
+        accountId,
         accountType,
         position: option.position,
         positionDisplayName: option.positionDisplayName,
@@ -217,11 +222,11 @@ export function buildDevProfile(option: DevAccessOption, issuedAt: string) {
   }
 
   return {
-    userId: "dev-user-worker",
-    displayName: "Dev worker",
+    userId,
+    displayName,
     accountType,
     activeAccess: {
-      accountId: "dev-access-worker",
+      accountId,
       accountType,
       position: option.position,
       positionDisplayName: option.positionDisplayName,
