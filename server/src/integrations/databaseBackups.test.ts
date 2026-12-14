@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import { gunzipSync } from "node:zlib";
 import type { DatabasePool } from "../db/pool.js";
@@ -265,7 +266,9 @@ test("the dump command keeps the password out of the arguments", () => {
 });
 
 function fakeDumpBinaries(scripts: Record<string, string>) {
-  const directory = mkdtempSync(join(tmpdir(), "smb-fake-dump-"));
+  // Not in tmpdir(): on Jino /tmp is mounted noexec, so a program there fails
+  // to start with EACCES. The folder of the built test allows running programs.
+  const directory = mkdtempSync(fileURLToPath(new URL("./.fake-dump-", import.meta.url)));
   const paths = Object.fromEntries(Object.entries(scripts).map(([name, body]) => {
     const path = join(directory, name);
     writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
