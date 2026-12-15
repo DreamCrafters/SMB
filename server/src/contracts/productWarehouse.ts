@@ -139,6 +139,8 @@ export const productWarehouseLimits = {
   maxPalletWeight: 999.999,
   palletWeightDecimals: 3,
   maxReservationLines: 50,
+  /** Сколько броней склад подтверждает одним нажатием «Подтвердить выбранные». */
+  maxConfirmations: 200,
   minDate: "2000-01-01",
   maxDate: "2100-12-31",
 } as const;
@@ -703,6 +705,36 @@ export function validateProductWarehouseDecision(
     return { ok: false, errors };
   }
   return { ok: true, value: { decision, comment } };
+}
+
+/**
+ * «Подтвердить выбранные» в карточке клиента (доработка задачи 161): склад
+ * отмечает заявки на подтверждении галочками и подтверждает их одним запросом.
+ */
+export function validateProductWarehouseConfirmation(
+  input: unknown,
+): Validation<{ reservationIds: string[] }> {
+  if (!isRecord(input)) return { ok: false, errors: ["Отметьте брони для подтверждения."] };
+  const errors: string[] = [];
+  if (Object.keys(input).some((key) => key !== "reservationIds")) errors.push("Запрос содержит неизвестные поля.");
+  const reservationIds: string[] = [];
+  if (!Array.isArray(input.reservationIds) || input.reservationIds.length === 0) {
+    errors.push("Отметьте брони для подтверждения.");
+  } else if (input.reservationIds.length > productWarehouseLimits.maxConfirmations) {
+    errors.push(`За один раз — не больше ${productWarehouseLimits.maxConfirmations} броней.`);
+  } else {
+    for (const id of input.reservationIds) {
+      const reservationId = typeof id === "string" ? id.trim() : "";
+      if (reservationId.length === 0) {
+        errors.push("Проверьте отмеченные брони.");
+        break;
+      }
+      reservationIds.push(reservationId);
+    }
+    if (new Set(reservationIds).size !== reservationIds.length) errors.push("Каждая бронь отмечается один раз.");
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, value: { reservationIds } };
 }
 
 /** Отзыв заявки или запрос отмены брони: комментарий по желанию. */

@@ -18133,6 +18133,13 @@ test("product warehouse: roles of the regulation gate output, reservations and w
       inside(`decide:${id}:${decision}:${comment ?? ""}`);
       return record({ status: decision === "confirm" ? "confirmed" : "rejected", decisionComment: comment ?? "" });
     },
+    async confirmReservations({ ids, actor }) {
+      if (ids.includes("taken")) {
+        throw new ProductWarehouseConflictError("ШСУ-35, выпуск 01.12.2026: Решение по этой заявке уже принято. Обновите список.");
+      }
+      inside(`confirm:${ids.join(",")}:${actor.userId}`);
+      return ids.map((id) => record({ id, status: "confirmed", decidedByDisplayName: "Кладовщик" }));
+    },
     async decideCancellation({ id, decision, comment }) {
       inside(`cancellation:${id}:${decision}:${comment ?? ""}`);
       return decision === "confirm"
@@ -18238,6 +18245,7 @@ test("product warehouse: roles of the regulation gate output, reservations and w
       ["/reservations/reservation-1/resubmit", "POST", { companyName: "ООО", quantityPieces: "1" }],
       ["/reservations/reservation-1/cancel", "POST", {}],
       ["/reservations/reservation-1/decision", "POST", { decision: "confirm" }],
+      ["/reservations/confirmations", "POST", { reservationIds: ["reservation-1"] }],
       ["/reservations/reservation-1/cancellation", "POST", { decision: "confirm" }],
       ["/reservations/reservation-1/shipments", "POST", shipment],
     ] as const) {
@@ -18278,6 +18286,7 @@ test("product warehouse: roles of the regulation gate output, reservations and w
     assert.ok(calls.includes("reserve:item-1=40:ООО «Огнеупор»:sales"));
     assert.deepEqual(sent.splice(0), ["email:store@example.com:Новая заявка на бронирование — срочно: ООО «Огнеупор»"]);
     assert.equal((await send("sales", "/reservations/reservation-1/decision", "POST", { decision: "confirm" })).status, 403);
+    assert.equal((await send("sales", "/reservations/confirmations", "POST", { reservationIds: ["reservation-1"] })).status, 403);
     assert.equal((await send("sales", "/items/item-1/corrections", "POST", { changePieces: "1", comment: "x" })).status, 403);
 
     // The general director reserves too and sees every deal, but confirms nothing.
@@ -18297,6 +18306,16 @@ test("product warehouse: roles of the regulation gate output, reservations and w
     assert.deepEqual(sent.splice(0), ["email:store@example.com:Исправленная заявка на бронирование отправлена повторно — срочно: ООО «Огнеупор»"]);
     assert.equal((await send("store", "/reservations/reservation-1/decision", "POST", { decision: "confirm" })).status, 200);
     assert.deepEqual(sent.splice(0), ["max:701:Склад подтвердил бронь: количество забронировано за клиентом."]);
+    // «Подтвердить выбранные»: ticked reservations in one request, one message to the author per client.
+    assert.equal((await send("store", "/reservations/confirmations", "GET")).status, 405);
+    assert.equal((await send("store", "/reservations/confirmations", "POST", { reservationIds: [] })).status, 400);
+    assert.equal((await send("store", "/reservations/confirmations", "POST", { reservationIds: ["reservation-2", "reservation-2"] })).status, 400);
+    const taken = await send("store", "/reservations/confirmations", "POST", { reservationIds: ["reservation-2", "taken"] });
+    assert.equal(taken.status, 409);
+    assert.match(((await taken.json()) as { error: { message: string } }).error.message, /^ШСУ-35, выпуск 01\.12\.2026: /u);
+    assert.equal((await send("store", "/reservations/confirmations", "POST", { reservationIds: ["reservation-2", "reservation-3"] })).status, 200);
+    assert.ok(calls.includes("confirm:reservation-2,reservation-3:store"));
+    assert.deepEqual(sent.splice(0), ["max:701:Склад подтвердил брони: количество забронировано за клиентом."]);
     assert.equal((await send("store", "/reservations/reservation-1/shipments", "POST", { ...shipment, documentNumber: "" })).status, 400);
     assert.equal((await send("store", "/reservations/reservation-1/shipments", "POST", shipment)).status, 200);
     assert.ok(calls.includes("ship:reservation-1:10:ТН-1"));
@@ -18320,6 +18339,8 @@ test("product warehouse: roles of the regulation gate output, reservations and w
       "product_warehouse.reservation_reject:reservation-1",
       "product_warehouse.reservation_resubmit:reservation-1",
       "product_warehouse.reservation_confirm:reservation-1",
+      "product_warehouse.reservation_confirm:reservation-2",
+      "product_warehouse.reservation_confirm:reservation-3",
       "product_warehouse.reservation_ship:reservation-1",
       "product_warehouse.reservation_cancel_request:reservation-1",
       "product_warehouse.reservation_cancel_decline:reservation-1",

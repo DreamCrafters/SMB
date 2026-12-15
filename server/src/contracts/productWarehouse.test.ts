@@ -6,12 +6,14 @@ import {
   formatProductWarehouseAccess,
   isProductWarehouseAccess,
   productWarehouseCompanyKey,
+  productWarehouseLimits,
   readProductWarehouseAccessRoles,
   readProductWarehouseDealsVisibility,
   readProductWarehouseDecimal,
   readProductWarehouseResponse,
   resolveProductWarehouseRoles,
   validateProductWarehouseCancellation,
+  validateProductWarehouseConfirmation,
   validateProductWarehouseCorrection,
   validateProductWarehouseDecision,
   validateProductWarehouseItemSubmission,
@@ -211,6 +213,26 @@ test("a rejection needs a comment, a confirmation does not", () => {
   assert.deepEqual(validateProductWarehouseCancellation(undefined), { ok: true, value: { comment: null } });
   assert.deepEqual(validateProductWarehouseCancellation({ comment: " перенос " }), { ok: true, value: { comment: "перенос" } });
   assert.equal(validateProductWarehouseCancellation({ reason: "x" }).ok, false);
+});
+
+test("«Подтвердить выбранные» takes a non-empty list of distinct reservations", () => {
+  assert.deepEqual(validateProductWarehouseConfirmation({ reservationIds: [" r-1 ", "r-2"] }), {
+    ok: true,
+    value: { reservationIds: ["r-1", "r-2"] },
+  });
+  for (const input of [
+    undefined,
+    {},
+    { reservationIds: [] },
+    { reservationIds: "r-1" },
+    { reservationIds: ["r-1", " "] },
+    { reservationIds: ["r-1", 2] },
+    { reservationIds: ["r-1", " r-1"] },
+    { reservationIds: ["r-1"], decision: "confirm" },
+    { reservationIds: Array.from({ length: productWarehouseLimits.maxConfirmations + 1 }, (_, index) => `r-${index}`) },
+  ]) {
+    assert.equal(validateProductWarehouseConfirmation(input).ok, false, JSON.stringify(input)?.slice(0, 80));
+  }
 });
 
 test("a shipment needs the quantity and the shipping document; a correction needs a sign and a reason", () => {

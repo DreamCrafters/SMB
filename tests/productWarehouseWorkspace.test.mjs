@@ -220,6 +220,54 @@ test("the warehouse finds waiting requests by client, confirms them and records 
   }
 });
 
+test("the warehouse ticks waiting requests of a client and confirms them with one button; the client card closes", async () => {
+  const toasts = [];
+  const context = await mountWorkspace({
+    roles: ["warehouse"],
+    onToast: (title, message) => toasts.push(`${title}: ${message}`),
+    extraReservations: [
+      buildReservation({
+        id: "reservation-4", itemId: "item-2", companyId: "company-2", companyName: "ЗАО Металл",
+        productBrand: "МКРП-45", normativeDocument: "", releaseDate: "2026-12-05", quantityPieces: 15,
+        remainingPieces: 15, status: "pending", requestedAt: "2026-12-09T09:20:00.000Z",
+      }),
+      buildReservation({
+        id: "reservation-5", companyId: "company-2", companyName: "ЗАО Металл", quantityPieces: 5,
+        remainingPieces: 5, status: "pending", isOwn: true, requestedAt: "2026-12-09T09:40:00.000Z",
+      }),
+    ],
+  });
+  try {
+    const { React, container, body, requests } = context;
+    await waitFor(React, () => container.querySelector(".product-warehouse-notice") !== null);
+    await clickButton(React, container, "Показать");
+    await clickButton(React, container, "ЗАО Металл");
+    const dialog = body.querySelector(".product-warehouse-dialog");
+    // Only requests of others waiting for the warehouse get a tick (п. 6.8 Положения).
+    const checkboxes = () => Array.from(dialog.querySelectorAll('tbody input[type="checkbox"]'));
+    assert.deepEqual(
+      checkboxes().map((checkbox) => checkbox.getAttribute("aria-label")),
+      ["Подтвердить бронь: МКРП-45, выпуск 05.12.2026, 15 шт.", "Подтвердить бронь: ШСУ-35, выпуск 01.12.2026, 20 шт."],
+    );
+    assert.match(dialog.textContent, /Свои заявки подтверждает другой сотрудник склада/u);
+    assert.equal(findButtonOrNull(dialog, "Подтвердить выбранные").disabled, true);
+
+    for (const checkbox of checkboxes()) await toggle(React, checkbox);
+    assert.match(dialog.textContent, /Отмечено броней: 2\./u);
+    await clickButton(React, dialog, "Подтвердить выбранные");
+    await waitFor(React, () => requests.some((request) => request.method === "POST"));
+    const confirmation = requests.find((request) => request.method === "POST");
+    assert.equal(confirmation.pathname, "/api/product-warehouse/reservations/confirmations");
+    assert.deepEqual(JSON.parse(confirmation.body), { reservationIds: ["reservation-4", "reservation-2"] });
+    // Nothing else to press: the client card closes and the list of clients stays.
+    await waitFor(React, () => body.querySelector(".product-warehouse-dialog") === null);
+    assert.ok(findButtonOrNull(container, "ЗАО Металл"));
+    assert.deepEqual(toasts, ["Брони подтверждены: ЗАО Металл: 2 позиции"]);
+  } finally {
+    await context.dispose();
+  }
+});
+
 test("OTK enters the output with its quantity and corrects the stock with a reason", async () => {
   const context = await mountWorkspace({ roles: ["output"] });
   try {
@@ -346,7 +394,7 @@ test("the register «Движение по складу» lists receipts and shi
   }
 });
 
-function buildState(roles, chamotteEnabled = true) {
+function buildState(roles, chamotteEnabled = true, extraReservations = []) {
   const own = roles.length === 1 && roles[0] === "sales";
   return {
     chamotteEnabled,
@@ -374,6 +422,7 @@ function buildState(roles, chamotteEnabled = true) {
         shippedPieces: 30, remainingPieces: 30, status: "partially_shipped", decidedByDisplayName: "Кладовщик",
         decidedAt: "2026-12-09T08:30:00.000Z", desiredShipmentDate: "2026-12-15",
       }),
+      ...extraReservations,
     ],
     companies: [{ id: "company-2", name: "ЗАО Металл" }, { id: "company-1", name: "ООО «Огнеупор»" }],
     movements: [
@@ -437,7 +486,7 @@ async function toggle(React, checkbox) {
   });
 }
 
-async function mountWorkspace({ roles, chamotteEnabled = true, onToast = () => {} }) {
+async function mountWorkspace({ roles, chamotteEnabled = true, onToast = () => {}, extraReservations = [] }) {
   const dom = new JSDOM(
     '<!doctype html><html><body><div id="root"></div></body></html>',
     { url: "http://127.0.0.1:5173/" },
@@ -451,7 +500,7 @@ async function mountWorkspace({ roles, chamotteEnabled = true, onToast = () => {
   globalThis.fetch = async (input, init = {}) => {
     const url = new URL(String(input), "http://127.0.0.1:5173/");
     requests.push({ pathname: url.pathname, method: init.method ?? "GET", body: init.body });
-    if (url.pathname.startsWith("/api/product-warehouse")) return jsonResponse(buildState(roles, chamotteEnabled));
+    if (url.pathname.startsWith("/api/product-warehouse")) return jsonResponse(buildState(roles, chamotteEnabled, extraReservations));
     return jsonResponse({});
   };
   const { ProductWarehouseWorkspace } = await vite.ssrLoadModule("/src/ProductWarehouse.tsx");

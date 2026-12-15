@@ -87,6 +87,11 @@ export function decideProductWarehouseReservation(
   return requestState(reservationPath(id, "decision"), "POST", decision, options);
 }
 
+/** «Подтвердить выбранные»: склад подтверждает отмеченные заявки одним запросом. */
+export function confirmProductWarehouseReservations(reservationIds: readonly string[], options: RequestOptions = {}) {
+  return requestState(`${basePath}/reservations/confirmations`, "POST", { reservationIds }, options);
+}
+
 /** Решение склада по запросу отмены: подтвердить или отказать с комментарием. */
 export function decideProductWarehouseCancellation(
   id: string,

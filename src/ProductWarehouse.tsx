@@ -36,6 +36,7 @@ import {
 } from "./contracts/productWarehouse";
 import {
   cancelProductWarehouseReservation,
+  confirmProductWarehouseReservations,
   decideProductWarehouseCancellation,
   correctProductWarehouseStock,
   createProductWarehouseItem,
@@ -606,8 +607,19 @@ export function ProductWarehouseWorkspace({ onShowToast }: { onShowToast: ShowTo
           ) : null}
           {currentDialog.kind === "client" ? (
             <ClientCard
+              canConfirm={data.roles.includes("warehouse")}
               company={data.companies.find((company) => company.id === currentDialog.companyId)}
+              isSaving={isSaving}
               reservations={data.reservations.filter((reservation) => reservation.companyId === currentDialog.companyId)}
+              onConfirm={(company, reservations) => runChange(
+                () => confirmProductWarehouseReservations(reservations.map(({ id }) => id)),
+                {
+                  title: reservations.length === 1 ? "Бронь подтверждена" : "Брони подтверждены",
+                  message: `${company.name}: ${formatCount(reservations.length, ["позиция", "позиции", "позиций"])}`,
+                  // The client card closes: the warehouse goes on with the list of clients.
+                  nextStack: (stack) => stack.slice(0, -1),
+                },
+              )}
               onOpenReservation={(reservationId) => openDialog({ kind: "reservation", reservationId })}
             />
           ) : null}
@@ -917,22 +929,31 @@ function ProductWarehouseReservationsTable({
   reservations,
   emptyText,
   columns,
+  confirmation,
   onOpen,
 }: {
   reservations: ProductWarehouseReservation[];
   emptyText: string;
   /** В карточке клиента клиент известен, в карточке позиции — марка и дата выпуска. */
   columns: ReservationColumns;
+  /** Галочки склада «Подтвердить выбранные»: только у чужих заявок на подтверждении. */
+  confirmation?: {
+    selected: ReadonlySet<string>;
+    disabled: boolean;
+    onToggle: (reservationId: string, checked: boolean) => void;
+  };
   onOpen: (reservationId: string) => void;
 }) {
   if (reservations.length === 0) return <p className="laboratory-empty-note">{emptyText}</p>;
   const showCompany = columns === "item";
   const showItem = columns === "client";
+  const showSelect = confirmation !== undefined;
   return (
     <div className="table-scroll laboratory-table-scroll history-table-scroll product-warehouse-table-scroll">
       <ManagedTable
         tableId="productWarehouse.reservations"
         columns={[
+          ...(showSelect ? ["select" as const] : []),
           "requestedAt",
           ...(showCompany ? ["company" as const] : []),
           ...(showItem ? ["brand" as const, "releaseDate" as const] : []),
@@ -942,6 +963,7 @@ function ProductWarehouseReservationsTable({
       >
         <thead>
           <tr>
+            {showSelect ? <TableHeader>Подтвердить</TableHeader> : null}
             <TableHeader>Дата заявки</TableHeader>
             {showCompany ? <TableHeader>Клиент</TableHeader> : null}
             {showItem ? <TableHeader>Марка</TableHeader> : null}
@@ -957,32 +979,51 @@ function ProductWarehouseReservationsTable({
           </tr>
         </thead>
         <tbody>
-          {reservations.map((reservation) => (
-            <tr
-              className="product-warehouse-row"
-              key={reservation.id}
-              onClick={(event) => openFromRow(event, () => onOpen(reservation.id))}
-            >
-              <TableCell>
-                <button className="board-assignment-link" type="button" onClick={() => onOpen(reservation.id)}>
-                  {formatDateTime(reservation.requestedAt)}
-                </button>
-              </TableCell>
-              {showCompany ? <TableCell>{reservation.companyName}</TableCell> : null}
-              {showItem ? <TableCell>{reservation.productBrand}</TableCell> : null}
-              {showItem ? <TableCell>{formatDate(reservation.releaseDate)}</TableCell> : null}
-              <TableCell className="product-warehouse-number">{formatPieces(reservation.quantityPieces)}</TableCell>
-              <TableCell className="product-warehouse-number">{formatPieces(reservation.shippedPieces)}</TableCell>
-              <TableCell className="product-warehouse-number">
-                {isHoldingProductWarehouseReservation(reservation.status) ? formatPieces(reservation.remainingPieces) : "—"}
-              </TableCell>
-              <TableCell><ReservationStatus reservation={reservation} /></TableCell>
-              <TableCell>{reservation.desiredShipmentDate === null ? "—" : formatDate(reservation.desiredShipmentDate)}</TableCell>
-              <TableCell>{reservation.requestNumber || "—"}</TableCell>
-              <TableCell>{reservation.requestedByDisplayName}</TableCell>
-              <TableCell>{reservation.comment || "—"}</TableCell>
-            </tr>
-          ))}
+          {reservations.map((reservation) => {
+            const isSelected = confirmation?.selected.has(reservation.id) === true;
+            return (
+              <tr
+                className={`product-warehouse-row${isSelected ? " is-selected" : ""}`}
+                key={reservation.id}
+                onClick={(event) => openFromRow(event, () => onOpen(reservation.id))}
+              >
+                {showSelect ? (
+                  <TableCell className="product-warehouse-select">
+                    {canConfirmProductWarehouseReservation(reservation) ? (
+                      <input
+                        aria-label={`Подтвердить бронь: ${reservation.productBrand}, выпуск ${formatDate(reservation.releaseDate)}, ${formatPieces(reservation.quantityPieces)} шт.`}
+                        checked={isSelected}
+                        disabled={confirmation.disabled}
+                        type="checkbox"
+                        onChange={(event) => {
+                          const checked = event.currentTarget.checked;
+                          confirmation.onToggle(reservation.id, checked);
+                        }}
+                      />
+                    ) : null}
+                  </TableCell>
+                ) : null}
+                <TableCell>
+                  <button className="board-assignment-link" type="button" onClick={() => onOpen(reservation.id)}>
+                    {formatDateTime(reservation.requestedAt)}
+                  </button>
+                </TableCell>
+                {showCompany ? <TableCell>{reservation.companyName}</TableCell> : null}
+                {showItem ? <TableCell>{reservation.productBrand}</TableCell> : null}
+                {showItem ? <TableCell>{formatDate(reservation.releaseDate)}</TableCell> : null}
+                <TableCell className="product-warehouse-number">{formatPieces(reservation.quantityPieces)}</TableCell>
+                <TableCell className="product-warehouse-number">{formatPieces(reservation.shippedPieces)}</TableCell>
+                <TableCell className="product-warehouse-number">
+                  {isHoldingProductWarehouseReservation(reservation.status) ? formatPieces(reservation.remainingPieces) : "—"}
+                </TableCell>
+                <TableCell><ReservationStatus reservation={reservation} /></TableCell>
+                <TableCell>{reservation.desiredShipmentDate === null ? "—" : formatDate(reservation.desiredShipmentDate)}</TableCell>
+                <TableCell>{reservation.requestNumber || "—"}</TableCell>
+                <TableCell>{reservation.requestedByDisplayName}</TableCell>
+                <TableCell>{reservation.comment || "—"}</TableCell>
+              </tr>
+            );
+          })}
         </tbody>
       </ManagedTable>
     </div>
@@ -1734,16 +1775,38 @@ function ResubmitForm({
 }
 
 function ClientCard({
+  canConfirm,
   company,
+  isSaving,
   reservations,
+  onConfirm,
   onOpenReservation,
 }: {
+  /** Роль склада: заявки клиента подтверждаются галочками и одной кнопкой (доработка задачи 161). */
+  canConfirm: boolean;
   company: ProductWarehouseCompany | undefined;
+  isSaving: boolean;
   reservations: ProductWarehouseReservation[];
+  onConfirm: (company: ProductWarehouseCompany, reservations: ProductWarehouseReservation[]) => Promise<boolean>;
   onOpenReservation: (reservationId: string) => void;
 }) {
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   if (company === undefined) return <p className="laboratory-empty-note">Клиент не найден.</p>;
   const summary = summarizeClient(company, reservations);
+  const sorted = [...reservations].sort(compareReservations);
+  const confirmable = canConfirm ? sorted.filter(canConfirmProductWarehouseReservation) : [];
+  // A reservation decided meanwhile (another storekeeper, a reload) drops out of the selection.
+  const chosen = confirmable.filter(({ id }) => selected.has(id));
+  const hasOwnPending = canConfirm && reservations.some(({ status, isOwn }) => status === "pending" && isOwn);
+
+  function toggle(reservationId: string, checked: boolean) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (checked) next.add(reservationId);
+      else next.delete(reservationId);
+      return next;
+    });
+  }
   return (
     <>
       <CardHeading eyebrow="Клиент" title={company.name} />
@@ -1759,12 +1822,43 @@ function ClientCard({
       <h3 className="product-warehouse-subheading">Забронированная продукция</h3>
       <ProductWarehouseReservationsTable
         columns="client"
+        confirmation={confirmable.length === 0 ? undefined : { selected, disabled: isSaving, onToggle: toggle }}
         emptyText="Броней у клиента нет."
-        reservations={[...reservations].sort(compareReservations)}
+        reservations={sorted}
         onOpen={onOpenReservation}
       />
+      {confirmable.length > 0 ? (
+        <div className="product-warehouse-selection" role="group" aria-label="Подтверждение броней клиента">
+          <p>
+            {chosen.length === 0
+              ? "Отметьте галочкой брони, которые подтверждаете."
+              : `Отмечено броней: ${chosen.length}.`}
+          </p>
+          <div className="admin-db-actions">
+            <button
+              className="primary-button"
+              disabled={isSaving || chosen.length === 0}
+              type="button"
+              onClick={() => { void onConfirm(company, chosen); }}
+            >
+              {isSaving ? <LoadingIndicator label="Сохраняем…" variant="button" /> : "Подтвердить выбранные"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {confirmable.length > 0 ? (
+        <p className="product-warehouse-hint">Отклонить заявку можно в её карточке: нажмите на дату заявки.</p>
+      ) : null}
+      {hasOwnPending ? (
+        <p className="product-warehouse-hint">Свои заявки подтверждает другой сотрудник склада.</p>
+      ) : null}
     </>
   );
+}
+
+/** Склад решает только по чужим заявкам на подтверждении (п. 6.8 Положения). */
+function canConfirmProductWarehouseReservation(reservation: ProductWarehouseReservation) {
+  return reservation.status === "pending" && !reservation.isOwn;
 }
 
 type ReservationAction = "decision" | "ship" | "cancel" | "cancellationDecision" | undefined;

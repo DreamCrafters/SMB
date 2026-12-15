@@ -68,6 +68,27 @@ export function buildProductWarehouseDecisionNotification(
   };
 }
 
+/**
+ * «Подтвердить выбранные»: одно сообщение автору на клиента вместо письма на
+ * каждую строку; одна бронь — прежний текст решения склада.
+ */
+export function buildProductWarehouseConfirmationNotification(
+  reservations: readonly ProductWarehouseReservation[],
+): ProductWarehouseNotification {
+  const first = reservations[0];
+  if (first === undefined) throw new Error("A confirmation has no reservations.");
+  if (reservations.length === 1) return buildProductWarehouseDecisionNotification(first);
+  return {
+    subject: `Брони подтверждены: ${first.companyName}`,
+    text: [
+      "Склад подтвердил брони: количество забронировано за клиентом.",
+      `Клиент: ${first.companyName}`,
+      ...reservations.map((reservation) => `- ${describePosition(reservation)}: ${formatPieces(reservation.quantityPieces)} шт.`),
+      `Решение принял: ${first.decidedByDisplayName ?? "—"}`,
+    ].join("\n"),
+  };
+}
+
 export function buildProductWarehouseCancelledNotification(
   reservation: ProductWarehouseReservation,
 ): ProductWarehouseNotification {

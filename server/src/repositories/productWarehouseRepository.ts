@@ -142,6 +142,15 @@ export type ProductWarehouseRepository = {
     actor: ProductWarehouseActor;
   }) => Promise<ProductWarehouseReservationRecord>;
   /**
+   * Must run inside the same database transaction as the audit writes.
+   * «Подтвердить выбранные»: те же правила, что у решения по одной заявке, для
+   * каждой отмеченной; первая неподходящая отменяет всё (ошибка называет позицию).
+   */
+  confirmReservations: (input: {
+    ids: readonly string[];
+    actor: ProductWarehouseActor;
+  }) => Promise<ProductWarehouseReservationRecord[]>;
+  /**
    * Must run inside the same database transaction as the audit write. Решение
    * склада по запросу отмены: подтверждение возвращает неотгруженное в доступный
    * остаток, отказ (комментарий обязателен) оставляет бронь действующей.
@@ -377,6 +386,46 @@ export function createProductWarehouseRepository(
       cancelRequestedAt: row.cancel_requested_at,
       decisionComment: row.decision_comment ?? "",
     };
+  }
+
+  /**
+   * Решение склада по заявке, уже заблокированной вместе с позицией: только
+   * заявка на подтверждении и только чужая (п. 6.8 Положения); подтверждение
+   * берёт количество из свободного остатка, прочитанного под блокировкой.
+   */
+  async function decideLockedReservation(
+    locked: LockedReservation,
+    decision: ProductWarehouseDecision,
+    comment: string | null,
+    actor: ProductWarehouseActor,
+  ) {
+    if (locked.status !== "pending") {
+      throw new ProductWarehouseConflictError("Решение по этой заявке уже принято. Обновите список.");
+    }
+    if (locked.requestedByUserId === actor.userId) {
+      throw new ProductWarehouseForbiddenError("Свою заявку подтверждает или отклоняет другой сотрудник склада.");
+    }
+    const timestamp = toSqlDateTime(now());
+    if (decision === "confirm") {
+      const available = locked.item.stockPieces - locked.item.reservedPieces;
+      if (locked.quantityPieces > available) {
+        throw new ProductWarehouseConflictError(
+          `Свободного остатка не хватает: доступно ${available} шт. Отклоните заявку с комментарием.`,
+        );
+      }
+      await pool.query(
+        "update product_warehouse_items set reserved_pieces = reserved_pieces + ? where id = ?",
+        [locked.quantityPieces, locked.item.id],
+      );
+    }
+    await pool.query(
+      `update product_warehouse_reservations
+        set status = ?, decided_by_user_id = ?, decided_by_display_name = ?, decided_at = ?,
+          decision_comment = ?
+        where id = ?`,
+      [decision === "confirm" ? "confirmed" : "rejected", actor.userId, actor.displayName, timestamp, comment, locked.id],
+    );
+    return readRecord(locked.id, actor.userId);
   }
 
   /**
@@ -751,34 +800,44 @@ export function createProductWarehouseRepository(
     },
 
     async decideReservation({ id, decision, comment, actor }) {
-      const locked = await lockReservation(id);
-      if (locked.status !== "pending") {
-        throw new ProductWarehouseConflictError("Решение по этой заявке уже принято. Обновите список.");
-      }
-      if (locked.requestedByUserId === actor.userId) {
-        throw new ProductWarehouseForbiddenError("Свою заявку подтверждает или отклоняет другой сотрудник склада.");
-      }
-      const timestamp = toSqlDateTime(now());
-      if (decision === "confirm") {
-        const available = locked.item.stockPieces - locked.item.reservedPieces;
-        if (locked.quantityPieces > available) {
-          throw new ProductWarehouseConflictError(
-            `Свободного остатка не хватает: доступно ${available} шт. Отклоните заявку с комментарием.`,
-          );
-        }
-        await pool.query(
-          "update product_warehouse_items set reserved_pieces = reserved_pieces + ? where id = ?",
-          [locked.quantityPieces, locked.item.id],
+      return decideLockedReservation(await lockReservation(id), decision, comment, actor);
+    },
+
+    async confirmReservations({ ids, actor }) {
+      // Locks follow the item order of every other change, so batches never wait for each other.
+      const targets: { id: string; itemId: string }[] = [];
+      for (const id of ids) {
+        const [rows] = await pool.query<(RowDataPacket & { item_id: string })[]>(
+          "select item_id from product_warehouse_reservations where id = ?",
+          [id],
         );
+        const itemId = rows[0]?.item_id;
+        if (itemId === undefined) throw new ProductWarehouseReservationNotFoundError();
+        targets.push({ id, itemId });
       }
-      await pool.query(
-        `update product_warehouse_reservations
-          set status = ?, decided_by_user_id = ?, decided_by_display_name = ?, decided_at = ?,
-            decision_comment = ?
-          where id = ?`,
-        [decision === "confirm" ? "confirmed" : "rejected", actor.userId, actor.displayName, timestamp, comment, id],
-      );
-      return readRecord(id, actor.userId);
+      targets.sort((left, right) => left.itemId.localeCompare(right.itemId) || left.id.localeCompare(right.id));
+      const records: ProductWarehouseReservationRecord[] = [];
+      for (const { id } of targets) {
+        // Each check reads the item under its lock after the previous confirmations of this batch.
+        const locked = await lockReservation(id);
+        try {
+          records.push(await decideLockedReservation(locked, "confirm", null, actor));
+        } catch (error) {
+          if (error instanceof ProductWarehouseConflictError) {
+            throw new ProductWarehouseConflictError(`${describeLockedItem(locked.item)}: ${error.message}`);
+          }
+          if (error instanceof ProductWarehouseForbiddenError) {
+            throw new ProductWarehouseForbiddenError(`${describeLockedItem(locked.item)}: ${error.message}`);
+          }
+          throw error;
+        }
+      }
+      // The answer keeps the order of the request, not the order of the locks.
+      return ids.map((id) => {
+        const record = records.find((entry) => entry.reservation.id === id);
+        if (record === undefined) throw new Error(`The confirmed reservation ${id} was not read back.`);
+        return record;
+      });
     },
 
     async decideCancellation({ id, decision, comment, actor }) {
@@ -975,4 +1034,13 @@ function toCalendarDate(value: Date | string) {
 
 function toIsoString(value: Date | string) {
   return value instanceof Date ? value.toISOString() : String(value);
+}
+
+/** «ШП-30, выпуск 01.12.2026»: позиция в ошибке пакетного подтверждения. */
+function describeLockedItem(item: LockedItem) {
+  const [year, month, day] = item.releaseDate.split("-");
+  const releaseDate = year === undefined || month === undefined || day === undefined
+    ? item.releaseDate
+    : `${day}.${month}.${year}`;
+  return `${item.productBrand}, выпуск ${releaseDate}`;
 }

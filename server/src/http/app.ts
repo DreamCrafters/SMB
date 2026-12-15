@@ -488,6 +488,7 @@ import {
   resolveProductWarehouseRoles,
   validateProductWarehouseCancellation,
   validateProductWarehouseCorrection,
+  validateProductWarehouseConfirmation,
   validateProductWarehouseDecision,
   validateProductWarehouseItemSubmission,
   validateProductWarehouseReservationRequest,
@@ -501,6 +502,7 @@ import {
   buildProductWarehouseCancelDeclinedNotification,
   buildProductWarehouseCancelRequestNotification,
   buildProductWarehouseCancelledNotification,
+  buildProductWarehouseConfirmationNotification,
   buildProductWarehouseDecisionNotification,
   buildProductWarehouseRequestNotification,
   buildProductWarehouseShipmentNotification,
@@ -9715,12 +9717,14 @@ type ProductWarehouseRoute =
   | { kind: "item"; id: string }
   | { kind: "corrections"; id: string }
   | { kind: "reservations" }
+  | { kind: "confirmations" }
   | { kind: "reservation"; id: string; action: ProductWarehouseReservationAction };
 
 function readProductWarehouseRoute(pathname: string): ProductWarehouseRoute | undefined {
   if (pathname === productWarehousePath) return { kind: "state" };
   if (pathname === `${productWarehousePath}/items`) return { kind: "items" };
   if (pathname === `${productWarehousePath}/reservations`) return { kind: "reservations" };
+  if (pathname === `${productWarehousePath}/reservations/confirmations`) return { kind: "confirmations" };
   const item = /^\/api\/product-warehouse\/items\/([^/]+)$/u.exec(pathname);
   if (item !== null) return { kind: "item", id: decodeURIComponent(item[1] ?? "") };
   const correction = /^\/api\/product-warehouse\/items\/([^/]+)\/corrections$/u.exec(pathname);
@@ -9967,6 +9971,48 @@ async function handleProductWarehouseRequest({
         buildProductWarehouseRequestNotification(records.map(({ reservation }) => reservation), { resubmitted: false }),
       );
       sendJson(res, 201, await readState());
+      return;
+    }
+
+    if (route.kind === "confirmations") {
+      // «Подтвердить выбранные» в карточке клиента: всё или ничего, одно письмо автору на клиента.
+      if (!roles.includes("warehouse")) {
+        deny("Брони подтверждает и отгружает склад.");
+        return;
+      }
+      const validation = validateProductWarehouseConfirmation(await readJsonBody(req));
+      if (!validation.ok) {
+        rejectInvalid(validation.errors);
+        return;
+      }
+      const records = await databaseTransaction.run(async () => {
+        const confirmed = await productWarehouse.confirmReservations({ ids: validation.value.reservationIds, actor });
+        await recordAudit(confirmed.map(({ reservation }) => ({
+          actor: auditActor,
+          category: "data_change",
+          action: "product_warehouse.reservation_confirm",
+          summary: `Бронь подтверждена: ${describeProductWarehouseReservation(reservation)}`,
+          details: describeProductWarehouseReservationDetails(reservation),
+          targetType: "product_warehouse_reservation",
+          targetId: reservation.id,
+        })));
+        return confirmed;
+      });
+      const groups = new Map<string, { userId: string; reservations: ProductWarehouseReservation[] }>();
+      for (const { requestedByUserId, reservation } of records) {
+        const key = JSON.stringify([requestedByUserId, reservation.companyId]);
+        const group = groups.get(key) ?? { userId: requestedByUserId, reservations: [] };
+        group.reservations.push(reservation);
+        groups.set(key, group);
+      }
+      for (const group of groups.values()) {
+        await notify(
+          "decision",
+          async () => [group.userId],
+          buildProductWarehouseConfirmationNotification(group.reservations),
+        );
+      }
+      sendJson(res, 200, await readState());
       return;
     }
 

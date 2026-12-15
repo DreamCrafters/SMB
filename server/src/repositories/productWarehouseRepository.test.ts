@@ -9,6 +9,7 @@ import {
   ProductWarehouseConflictError,
   ProductWarehouseForbiddenError,
   ProductWarehouseItemNotFoundError,
+  ProductWarehouseReservationNotFoundError,
   createProductWarehouseRepository,
 } from "./productWarehouseRepository.js";
 
@@ -510,6 +511,67 @@ test("the warehouse confirms only what is still free; a rejected request is fixe
   });
   assert.equal(second.reservation.status, "confirmed");
   assert.equal(memory.items[0]?.reserved_pieces, 100);
+});
+
+test("«Подтвердить выбранные» confirms the ticked requests under the item locks and names a position that does not fit", async () => {
+  const { memory, repository } = setup();
+  const { item: first } = await repository.createItem({ item, stockPieces: 100, actor: otk });
+  const { item: second } = await repository.createItem({ item: { ...item, releaseDate: "2026-12-02" }, stockPieces: 50, actor: otk });
+  const [onSecond, onFirst] = (await repository.createReservations({
+    request: request([{ itemId: second.id, quantityPieces: 50 }, { itemId: first.id, quantityPieces: 60 }]),
+    actor: sales,
+  })).records;
+  const [competing] = (await repository.createReservations({
+    request: request([{ itemId: first.id, quantityPieces: 60 }], "ЗАО Металл"), actor: otherSales,
+  })).records;
+  assert.ok(onSecond !== undefined && onFirst !== undefined && competing !== undefined);
+
+  // The author does not confirm own requests in a batch either (п. 6.8); the error names the position.
+  await assert.rejects(
+    repository.confirmReservations({ ids: [onFirst.reservation.id], actor: sales }),
+    (error) => error instanceof ProductWarehouseForbiddenError &&
+      /^ШСУ-35, выпуск 01\.12\.2026: Свою заявку/u.test(error.message),
+  );
+
+  const confirmed = await repository.confirmReservations({
+    ids: [onSecond.reservation.id, onFirst.reservation.id], actor: storekeeper,
+  });
+  // The answer keeps the order of the request; the locks follow the item order of every other change.
+  assert.deepEqual(confirmed.map(({ reservation }) => [reservation.id, reservation.status, reservation.decidedByDisplayName]), [
+    [onSecond.reservation.id, "confirmed", "Кладовщик"],
+    [onFirst.reservation.id, "confirmed", "Кладовщик"],
+  ]);
+  assert.deepEqual(confirmed.map(({ requestedByUserId }) => requestedByUserId), ["user-sales", "user-sales"]);
+  assert.deepEqual(memory.lockedItems.slice(-2), [first.id, second.id]);
+  assert.deepEqual(memory.items.map(({ reserved_pieces }) => reserved_pieces), [60, 50]);
+
+  // 40 are free on the first item now: the competing 60 do not fit.
+  await assert.rejects(
+    repository.confirmReservations({ ids: [competing.reservation.id], actor: storekeeper }),
+    (error) => error instanceof ProductWarehouseConflictError &&
+      /^ШСУ-35, выпуск 01\.12\.2026: Свободного остатка не хватает: доступно 40 шт/u.test(error.message),
+  );
+  await assert.rejects(
+    repository.confirmReservations({ ids: [onFirst.reservation.id], actor: storekeeper }),
+    (error) => error instanceof ProductWarehouseConflictError && /уже принято/u.test(error.message),
+  );
+  await assert.rejects(
+    repository.confirmReservations({ ids: ["missing"], actor: storekeeper }),
+    ProductWarehouseReservationNotFoundError,
+  );
+});
+
+test("a batch checks every ticked request against what the earlier ones of the same batch already took", async () => {
+  const { repository } = setup();
+  const { item: created } = await repository.createItem({ item, stockPieces: 100, actor: otk });
+  const lines = await Promise.all([sales, otherSales].map(async (actor) => (await repository.createReservations({
+    request: request([{ itemId: created.id, quantityPieces: 60 }]), actor,
+  })).records[0]?.reservation.id ?? ""));
+  // Each request alone fits the 100 free pieces, both together do not.
+  await assert.rejects(
+    repository.confirmReservations({ ids: lines, actor: storekeeper }),
+    (error) => error instanceof ProductWarehouseConflictError && /доступно 40 шт/u.test(error.message),
+  );
 });
 
 test("partial and full shipments lower the stock and the reservation and write the register", async () => {

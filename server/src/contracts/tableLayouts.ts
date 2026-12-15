@@ -93,7 +93,7 @@ export const tableDefinitions = {
   "warehouse.stock": defineTable("Остатки 1С", ["warehouse", "nomenclature", "openingBalance", "openingQuantity", "closingBalance", "closingQuantity"]),
   "productWarehouse.items": defineTable("Оперативный складской учёт: остатки", ["select", "brand", "normative", "stock", "reserved", "pending", "available", "releaseDate", "chamotte", "damage", "meltdowns", "strength", "palletPieces", "palletWeight"]),
   "productWarehouse.clients": defineTable("Оперативный складской учёт: бронирование", ["company", "pending", "reserved", "open", "nearestShipment", "managers", "lastRequestedAt"]),
-  "productWarehouse.reservations": defineTable("Оперативный складской учёт: брони", ["requestedAt", "company", "brand", "releaseDate", "quantity", "shipped", "remaining", "status", "desiredShipmentDate", "requestNumber", "requestedBy", "comment"]),
+  "productWarehouse.reservations": defineTable("Оперативный складской учёт: брони", ["select", "requestedAt", "company", "brand", "releaseDate", "quantity", "shipped", "remaining", "status", "desiredShipmentDate", "requestNumber", "requestedBy", "comment"]),
   "productWarehouse.movements": defineTable("Оперативный складской учёт: движение по складу", ["createdAt", "kind", "brand", "releaseDate", "company", "change", "stockAfter", "reservationRemaining", "document", "createdBy", "comment"]),
 } as const;
 
@@ -139,7 +139,7 @@ export function getTableColumnWidth(tableId: TableId, columnId: string) {
     return widths[columnId] ?? tableLayoutLimits.defaultWidth;
   }
   if (tableId === "productWarehouse.reservations") {
-    const widths: Record<string, number> = { requestedAt: 160, company: 200, brand: 160, releaseDate: 115, quantity: 130, shipped: 125, remaining: 140, status: 160, desiredShipmentDate: 140, requestNumber: 130, requestedBy: 170, comment: 240 };
+    const widths: Record<string, number> = { select: 120, requestedAt: 160, company: 200, brand: 160, releaseDate: 115, quantity: 130, shipped: 125, remaining: 140, status: 160, desiredShipmentDate: 140, requestNumber: 130, requestedBy: 170, comment: 240 };
     return widths[columnId] ?? tableLayoutLimits.defaultWidth;
   }
   if (tableId === "productWarehouse.movements") {
