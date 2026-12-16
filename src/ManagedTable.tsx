@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { clampTableColumnWidth, getTableColumnWidth, isTableColumnId, tableDefinitions, tableLayoutLimits,
   type TableColumnId, type TableId, type TableLayout, type TableWidths } from "../server/src/contracts/tableLayouts";
 import { useTableLayouts } from "./TableLayoutProvider";
+import { tableMobileLayouts, tableMobileServiceColumns, type TableMobileLayout } from "./tableMobileLayouts";
 import { TableLayoutRequestError } from "./services/tableLayouts";
 
 type Props<T extends TableId> = TableHTMLAttributes<HTMLTableElement> & {
@@ -40,6 +41,22 @@ export function ManagedTable<T extends TableId>({ tableId, columns: selectedColu
     setHeaders((current) => current.length === next.length && current.every((header, i) =>
       header.element === next[i].element && header.index === next[i].index && header.label === next[i].label) ? current : next);
   }, [children, columnsKey, variant]);
+  const mobileLayout: TableMobileLayout = tableMobileLayouts[tableId];
+  const cardTitle = mobileLayout.mode === "cards" ? mobileLayout.title : undefined;
+  // Cells are labelled from the headers for the phone layout; rows added later get labels too.
+  useLayoutEffect(() => {
+    const table = root.current;
+    const Observer = table?.ownerDocument.defaultView?.MutationObserver;
+    if (table === null || table === undefined) return;
+    const titleIndex = findCardTitleIndex(columns, cardTitle);
+    const mark = () => markTableCells(table, variant, mobileLayout.mode, titleIndex);
+    mark();
+    if (Observer === undefined) return;
+    const observer = new Observer(mark);
+    // Text changes too: an emptied or filled value shows or hides its card line.
+    observer.observe(table, { childList: true, characterData: true, subtree: true });
+    return () => observer.disconnect();
+  }, [children, columnsKey, variant, mobileLayout.mode, cardTitle]);
   useEffect(() => {
     setDraft(undefined); setMessage(""); setConflict(false);
   }, [tableId]);
@@ -153,7 +170,7 @@ export function ManagedTable<T extends TableId>({ tableId, columns: selectedColu
     : null;
   const common = { ...props, ref: root, style: css, "data-table-id": tableId,
     className: `managed-table ${variant === "grid" ? "managed-table-grid" : ""} ${className}` };
-  return <div className="managed-table-shell">
+  return <div className="managed-table-shell" data-mobile-layout={mobileLayout.mode}>
     {toolbar}
     {outsideCaption}
     <div className={`managed-table-scroll ${className.includes("history-table-scroll") ? "managed-table-history" : ""}`}>
@@ -177,6 +194,117 @@ export function ManagedTable<T extends TableId>({ tableId, columns: selectedColu
         }}
       />, element, columns[index]))}
   </div>;
+}
+
+/** Card title column: the configured one, else the first that names the record (not a tick or actions). */
+function findCardTitleIndex(columns: readonly string[], title: string | undefined) {
+  const configured = title === undefined ? -1 : columns.indexOf(title);
+  if (configured >= 0) return configured;
+  const first = columns.findIndex((id) => !tableMobileServiceColumns.includes(id));
+  return first >= 0 ? first : 0;
+}
+
+function setDataAttribute(element: HTMLElement, name: string, value: string | undefined) {
+  if (value === undefined) {
+    if (element.hasAttribute(name)) element.removeAttribute(name);
+  } else if (element.getAttribute(name) !== value) {
+    element.setAttribute(name, value);
+  }
+}
+
+/**
+ * Phone layout hooks, applied to the table's own rows only (nested tables label themselves):
+ * `data-label` — the column caption of a single-column cell (group headers joined with « · »),
+ * `data-card-title` — the cell that heads a card, `data-column-first` — the first physical
+ * column that stays pinned in the table layout. Card tables also get explicit ARIA table
+ * roles, because changing `display` of table elements drops their semantics in some browsers.
+ */
+function markTableCells(table: HTMLElement, variant: "html" | "grid", mode: TableMobileLayout["mode"], titleIndex: number) {
+  if (variant === "grid") {
+    const rows = Array.from(table.querySelectorAll<HTMLElement>(":scope > [role='row']"));
+    const labels = rows.find((row) => row.querySelector(":scope > [role='columnheader']") !== null);
+    const captions = labels === undefined ? [] : Array.from(labels.children).map(readHeaderLabel);
+    for (const row of rows) {
+      if (row === labels) continue;
+      Array.from(row.children).forEach((cell, index) => {
+        if (!(cell instanceof HTMLElement)) return;
+        setDataAttribute(cell, "data-label", captions[index]);
+        setDataAttribute(cell, "data-card-title", index === titleIndex ? "" : undefined);
+        setDataAttribute(cell, "data-card-empty", isEmptyCell(cell) ? "" : undefined);
+        setDataAttribute(cell, "data-card-controls", hasCardControls(cell) ? "" : undefined);
+      });
+    }
+    return;
+  }
+  const isCards = mode === "cards";
+  if (isCards && !table.hasAttribute("role")) table.setAttribute("role", "table");
+  const captions = readColumnCaptions(table);
+  for (const group of Array.from(table.querySelectorAll<HTMLTableSectionElement>(":scope > thead, :scope > tbody, :scope > tfoot"))) {
+    if (isCards) setDataAttribute(group, "role", "rowgroup");
+    const isHead = group.tagName === "THEAD";
+    const occupied: number[] = [];
+    Array.from(group.rows).forEach((row, rowIndex) => {
+      if (isCards) setDataAttribute(row, "role", "row");
+      let column = 0;
+      for (const cell of Array.from(row.cells)) {
+        while ((occupied[column] ?? 0) > rowIndex) column++;
+        const span = Math.max(cell.colSpan, 1);
+        const single = span === 1;
+        setDataAttribute(cell, "data-column-first", column === 0 ? "" : undefined);
+        if (!isHead) {
+          setDataAttribute(cell, "data-label", single ? captions[column] : undefined);
+          setDataAttribute(cell, "data-card-title", single && column === titleIndex ? "" : undefined);
+          setDataAttribute(cell, "data-card-empty", isEmptyCell(cell) ? "" : undefined);
+          setDataAttribute(cell, "data-card-controls", hasCardControls(cell) ? "" : undefined);
+        }
+        if (isCards) {
+          setDataAttribute(cell, "role", isHead ? "columnheader" : cell.tagName === "TH" ? "rowheader" : "cell");
+        }
+        for (let i = 0; i < span; i++) occupied[column + i] = rowIndex + Math.max(cell.rowSpan, 1);
+        column += span;
+      }
+    });
+  }
+}
+
+/** A value with nothing to read: blank or a lone dash, and no field, button or link to use. */
+function isEmptyCell(cell: Element) {
+  if (cell.querySelector("input, select, textarea, button, a, img, svg") !== null) return false;
+  const text = (cell.textContent ?? "").trim();
+  return text === "" || text === "—" || text === "-";
+}
+
+/** Fields and button groups need the card's full width: their caption goes above them. */
+function hasCardControls(cell: Element) {
+  return cell.querySelector("select, textarea, details, input:not([type='checkbox']):not([type='radio'])") !== null
+    || cell.querySelectorAll("button").length > 1;
+}
+
+function readHeaderLabel(cell: Element) {
+  const element = cell as HTMLElement;
+  return (element.dataset.tableColumnLabel || element.getAttribute("aria-label") || element.textContent || "").trim();
+}
+
+/** Caption of every physical column: group header texts above it, then the leaf, without repeats. */
+function readColumnCaptions(table: HTMLElement): string[] {
+  const rows = Array.from(table.querySelectorAll<HTMLTableRowElement>(":scope > thead > tr"));
+  const parts: string[][] = [];
+  const occupied: number[] = [];
+  rows.forEach((row, rowIndex) => {
+    let column = 0;
+    for (const cell of Array.from(row.cells)) {
+      while ((occupied[column] ?? 0) > rowIndex) column++;
+      const span = Math.max(cell.colSpan, 1);
+      const label = readHeaderLabel(cell);
+      for (let i = 0; i < span; i++) {
+        const list = parts[column + i] ?? (parts[column + i] = []);
+        if (label !== "" && list[list.length - 1] !== label) list.push(label);
+        occupied[column + i] = rowIndex + Math.max(cell.rowSpan, 1);
+      }
+      column += span;
+    }
+  });
+  return Array.from({ length: parts.length }, (_, index) => (parts[index] ?? []).join(" · "));
 }
 
 /** Resolve physical leaf columns across rowSpan/colSpan, ignoring summary and nested table rows. */

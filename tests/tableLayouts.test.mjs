@@ -163,3 +163,49 @@ test("pointer resize previews without saving and cancellation restores the width
   await click("Сохранить");
   assert.deepEqual(writes[0].widths, { nomenclature: 220 });
 }));
+
+test("phone cards label every cell from its headers and keep labelling rows added later", async () => withTables(async ({ h, ManagedTable, TableHeader: TH, TableCell: TD, render }) => {
+  const table = (rows) => h(ManagedTable, { tableId: "warehouse.stock", columns: ["warehouse", "nomenclature", "closingBalance", "closingQuantity"] },
+    h("thead", null,
+      h("tr", null, h(TH, { rowSpan: 2 }, "Склад"), h(TH, { rowSpan: 2 }, "Номенклатура"), h(TH, { colSpan: 2 }, "Остаток на конец")),
+      h("tr", null, h(TH, null, "₽"), h(TH, null, "кол."))),
+    h("tbody", null, ...rows.map(([warehouse, name, balance, quantity]) => h("tr", { key: name },
+      h(TD, null, warehouse), h(TD, null, name), h(TD, null, balance), h(TD, null, quantity)))),
+    h("tfoot", null, h("tr", null, h(TD, { colSpan: 4 }, "Итого строк: " + rows.length))));
+  await render(table([["Основной склад", "ША-5", "100,5", "—"]]));
+  const shell = document.querySelector(".managed-table-shell");
+  assert.equal(shell.dataset.mobileLayout, "cards");
+  const cells = () => [...document.querySelectorAll("tbody tr:last-child td")];
+  assert.deepEqual(cells().map((cell) => cell.dataset.label), ["Склад", "Номенклатура", "Остаток на конец · ₽", "Остаток на конец · кол."]);
+  // The configured title is the nomenclature, not the first (warehouse) column.
+  assert.deepEqual(cells().map((cell) => cell.hasAttribute("data-card-title")), [false, true, false, false]);
+  assert.deepEqual(cells().map((cell) => cell.hasAttribute("data-card-empty")), [false, false, false, true]);
+  assert.deepEqual(cells().map((cell) => cell.hasAttribute("data-column-first")), [true, false, false, false]);
+  // A cell across several columns has no single caption; card tables keep explicit table roles.
+  assert.equal(document.querySelector("tfoot td").hasAttribute("data-label"), false);
+  assert.equal(document.querySelector("table").getAttribute("role"), "table");
+  assert.equal(document.querySelector("tbody tr").getAttribute("role"), "row");
+  assert.equal(document.querySelector("tbody td").getAttribute("role"), "cell");
+  assert.equal(document.querySelector("thead th").getAttribute("role"), "columnheader");
+  await render(table([["Основной склад", "ША-5", "100,5", "—"], ["Центральный склад", "ШБ-8", "12", "3"]]));
+  assert.deepEqual(cells().map((cell) => cell.dataset.label), ["Склад", "Номенклатура", "Остаток на конец · ₽", "Остаток на конец · кол."]);
+  assert.equal(cells()[3].hasAttribute("data-card-empty"), false);
+}));
+
+test("phone tables pin the first column and the default card title skips ticks and actions", async () => withTables(async ({ h, ManagedTable, TableHeader: TH, TableCell: TD, render }) => {
+  await render(h("div", null,
+    h(ManagedTable, { tableId: "production.plan", key: "plan" },
+      h("thead", null, h("tr", null, h(TH, null, "Дата"), h(TH, null, "Формовка"), h(TH, null, "Сортировка"), h(TH, null, "Неформованные"), h(TH, null, "Шамот"))),
+      h("tbody", null, h("tr", null, h(TD, null, "01.12.2026"), h(TD, null, h("input", { "aria-label": "Формовка", defaultValue: "94" })), h(TD, null, "67"), h(TD, null, "1"), h(TD, null, "2")))),
+    h(ManagedTable, { tableId: "productWarehouse.items", columns: ["select", "brand", "stock"], key: "items" },
+      h("thead", null, h("tr", null, h(TH, null, "Бронь, шт."), h(TH, null, "Марка"), h(TH, null, "Остаток, шт."))),
+      h("tbody", null, h("tr", null, h(TD, null, h("input", { type: "checkbox", "aria-label": "Отметить" })), h(TD, null, "ША-5"), h(TD, null, "250"))))));
+  const [plan, items] = [...document.querySelectorAll(".managed-table-shell")];
+  assert.equal(plan.dataset.mobileLayout, "table");
+  assert.deepEqual([...plan.querySelectorAll("tr > *")].map((cell) => cell.hasAttribute("data-column-first")),
+    [true, false, false, false, false, true, false, false, false, false]);
+  // A grid of fields stays a table: no card roles are added.
+  assert.equal(plan.querySelector("table").hasAttribute("role"), false);
+  assert.equal(items.dataset.mobileLayout, "cards");
+  assert.deepEqual([...items.querySelectorAll("tbody td")].map((cell) => cell.hasAttribute("data-card-title")), [false, true, false]);
+}));
