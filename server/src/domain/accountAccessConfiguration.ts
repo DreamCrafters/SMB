@@ -191,6 +191,7 @@ const capabilitiesByNavigationItem: Record<
     "platform.manage_table_layouts",
     "platform.manage_incident_locations",
     "platform.manage_dispatcher_equipment",
+    "platform.manage_warehouse_1c_brand_matches",
   ],
   "admin.navigation": ["platform.manage_navigation_order"],
   "admin.database": ["platform.manage_analytics_database"],

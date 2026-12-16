@@ -4844,6 +4844,36 @@ p {
   max-width: 760px;
 }
 
+.warehouse-1c-brand-matches {
+  display: grid;
+  gap: var(--density-4);
+  min-width: 0;
+  max-width: 960px;
+}
+
+.warehouse-1c-brand-matches-search {
+  display: grid;
+  gap: var(--density-1);
+  max-width: 360px;
+}
+
+/* Узкие таблицы задачи 162 (журнал сопоставлений, разбивка остатка): без ширины широких журналов лаборатории. */
+.laboratory-results-table.warehouse-1c-compact-table {
+  min-width: 0;
+}
+
+.warehouse-1c-brand-matches-table select {
+  width: 100%;
+  min-width: 0;
+}
+
+.warehouse-1c-brand-match-hint {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .admin-references-sections {
   display: grid;
   gap: calc(var(--density-4) * 2);

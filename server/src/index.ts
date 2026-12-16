@@ -15,6 +15,7 @@ import type { InitiativeModules } from "./http/app.js";
 import { createTableLayoutsRepository } from "./repositories/tableLayoutsRepository.js";
 import { createIncidentLocationsRepository } from "./repositories/incidentLocationsRepository.js";
 import { createDispatcherEquipmentRepository } from "./repositories/dispatcherEquipmentRepository.js";
+import { createWarehouse1cBrandMatchRepository } from "./repositories/warehouse1cBrandMatchRepository.js";
 import { createProductWarehouseRepository } from "./repositories/productWarehouseRepository.js";
 import { readServerConfig } from "./config/env.js";
 import { runMigrations } from "./db/migrations.js";
@@ -233,6 +234,8 @@ const server = createApiServer({
   tableLayouts: createTableLayoutsRepository(pool),
   incidentLocations: createIncidentLocationsRepository(pool),
   dispatcherEquipment: createDispatcherEquipmentRepository(pool),
+  // Журнал сопоставлений и склад — в базе самого экземпляра, даже когда остатки 1С читаются из основной.
+  warehouse1cBrandMatches: createWarehouse1cBrandMatchRepository(pool),
   productWarehouse: createProductWarehouseRepository(pool),
   audit: createAuditRepository(pool),
   databaseTransaction: database.transaction,

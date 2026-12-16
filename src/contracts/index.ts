@@ -12,6 +12,7 @@ export * from "./productionPlans";
 export * from "./productBrands";
 export * from "./rawMaterialNomenclature";
 export * from "./warehouse1c";
+export * from "./warehouse1cComparison";
 export * from "./refractoryReports";
 export * from "./refractoryWagons";
 export * from "./railwayWagons";

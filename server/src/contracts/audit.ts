@@ -130,6 +130,7 @@ export const auditEventActions = [
   "admin.incident_location_delete",
   "admin.dispatcher_equipment_create",
   "admin.dispatcher_equipment_delete",
+  "admin.warehouse_1c_brand_match_update",
   "product_warehouse.item_create",
   "product_warehouse.item_update",
   "product_warehouse.stock_correct",
@@ -185,6 +186,7 @@ export const auditTargetTypes = [
   "table_layout",
   "incident_location",
   "dispatcher_equipment",
+  "warehouse_1c_brand_match",
   "product_warehouse_item",
   "product_warehouse_reservation",
 ] as const;

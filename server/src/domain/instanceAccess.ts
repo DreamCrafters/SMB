@@ -140,6 +140,7 @@ const productionSections: AccountNavigationItem[] = [
 const adminCapabilityModules: ReadonlyArray<readonly [AccountCapability, readonly AccountNavigationItem[]]> = [
   ["platform.manage_incident_locations", dispatcherSections],
   ["platform.manage_dispatcher_equipment", dispatcherSections],
+  ["platform.manage_warehouse_1c_brand_matches", ["business.warehouse_1c"]],
 ];
 
 /** API of each module and the sections it serves; a module is present when one of its sections is. */

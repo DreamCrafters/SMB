@@ -91,6 +91,10 @@ export const tableDefinitions = {
   "warehouse.sheet": defineTable("Исходный лист 1С", ["rowNumber"]),
   "warehouse.uploads": defineTable("Журнал приёма 1С", ["receivedAt", "file", "result", "summary"]),
   "warehouse.stock": defineTable("Остатки 1С", ["warehouse", "nomenclature", "openingBalance", "openingQuantity", "closingBalance", "closingQuantity"]),
+  "warehouse.brandMatches": defineTable("Сопоставление марок с 1С", ["brand", "nomenclature"]),
+  "warehouse.comparison": defineTable("Сравнение остатков 1С с оперативным учётом", ["brand", "nomenclature", "oneC", "operational", "difference", "unweighted"]),
+  "warehouse.comparisonPositions": defineTable("Сравнение остатков: позиции оперативного учёта", ["releaseDate", "normative", "stock", "reserved", "weight"]),
+  "warehouse.comparisonLines": defineTable("Сравнение остатков: строки 1С", ["warehouse", "nomenclature", "quantity"]),
   "productWarehouse.items": defineTable("Оперативный складской учёт: остатки", ["select", "brand", "normative", "stock", "reserved", "pending", "available", "releaseDate", "chamotte", "damage", "meltdowns", "strength", "palletPieces", "palletWeight"]),
   "productWarehouse.clients": defineTable("Оперативный складской учёт: бронирование", ["company", "pending", "reserved", "open", "nearestShipment", "managers", "lastRequestedAt"]),
   "productWarehouse.reservations": defineTable("Оперативный складской учёт: брони", ["select", "requestedAt", "company", "brand", "releaseDate", "quantity", "shipped", "remaining", "status", "desiredShipmentDate", "requestNumber", "requestedBy", "comment"]),
@@ -124,6 +128,16 @@ export function getTableColumnWidth(tableId: TableId, columnId: string) {
     return widths[columnId] ?? tableLayoutLimits.defaultWidth;
   }
   if (tableId === "warehouse.stock") return columnId === "warehouse" || columnId === "nomenclature" ? 180 : 140;
+  if (tableId === "warehouse.brandMatches") return columnId === "brand" ? 260 : 380;
+  if (tableId === "warehouse.comparison") {
+    const widths: Record<string, number> = { brand: 180, nomenclature: 185, oneC: 105, operational: 150, difference: 115, unweighted: 110 };
+    return widths[columnId] ?? tableLayoutLimits.defaultWidth;
+  }
+  if (tableId === "warehouse.comparisonPositions") {
+    const widths: Record<string, number> = { releaseDate: 130, normative: 170, stock: 150, reserved: 190, weight: 130 };
+    return widths[columnId] ?? tableLayoutLimits.defaultWidth;
+  }
+  if (tableId === "warehouse.comparisonLines") return columnId === "quantity" ? 120 : 220;
   if (tableId === "dashboard.brands") {
     // Числовые колонки узкие, чтобы обе разницы — за месяц и накопленная за год — помещались
     // в окно 1280 px рядом с левым меню без прокрутки.

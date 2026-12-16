@@ -73,6 +73,8 @@ export type Warehouse1cRepository = {
   isReadOnly: boolean;
   listAccounts: () => Promise<Warehouse1cAccount[]>;
   listReportDates: (accountCode: string) => Promise<string[]>;
+  /** Наименования счёта из всех загруженных отчётов, по алфавиту: из них выбирается пара марки. */
+  listNomenclatures: (accountCode: string) => Promise<string[]>;
   readStockReport: (input: {
     accountCode: string;
     reportDate?: string;
@@ -135,6 +137,7 @@ type UploadFileRow = {
   file_content: Buffer | null;
 } & RowDataPacket;
 type DateRow = { report_date: Date | string } & RowDataPacket;
+type NomenclatureRow = { nomenclature: string } & RowDataPacket;
 
 type RepositoryOptions = {
   createId?: () => string;
@@ -198,6 +201,19 @@ export function createWarehouse1cRepository(
       );
 
       return rows.map((row) => formatDate(row.report_date));
+    },
+
+    async listNomenclatures(accountCode) {
+      const [rows] = await pool.query<NomenclatureRow[]>(
+        `select distinct balances.nomenclature
+        from warehouse_1c_stock_balances balances
+        join warehouse_1c_stock_reports reports on reports.id = balances.report_id
+        where reports.account_code = ?
+        order by balances.nomenclature asc`,
+        [accountCode],
+      );
+
+      return rows.map((row) => row.nomenclature);
     },
 
     async readStockReport({ accountCode, reportDate }) {

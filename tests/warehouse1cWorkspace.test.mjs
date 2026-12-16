@@ -108,7 +108,7 @@ test("warehouse 1C tab shows the loaded stock report and switches date and accou
     assert.deepEqual(
       Array.from(container.querySelectorAll(".laboratory-section-tabs button"))
         .map((button) => button.textContent),
-      ["Остатки", "Журнал загрузок"],
+      ["Остатки", "Сравнение с оперативным учётом", "Журнал загрузок"],
     );
     assert.deepEqual(
       Array.from(container.querySelectorAll("thead th"))

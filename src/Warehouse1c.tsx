@@ -1,8 +1,12 @@
 import { ManagedTable } from "./ManagedTable";
 import { TableHeader, TableCell } from "./TableCell";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   isParsedWarehouse1cUpload,
+  warehouse1cUnmatchedLabel,
+  type Warehouse1cComparisonResponse,
+  type Warehouse1cComparisonRow,
   warehouse1cReportsFolderSource,
   warehouse1cReportViews,
   type Warehouse1cAccount,
@@ -20,6 +24,7 @@ import {
   requestWarehouse1cUploadSheets,
   requestWarehouse1cUploads,
 } from "./services/warehouse1c";
+import { requestWarehouse1cComparison } from "./services/warehouse1cComparison";
 import { readShortUserMessage } from "./services/userFacingMessages";
 
 type StockState =
@@ -42,6 +47,11 @@ type UploadsState =
       isReadOnlySource: boolean;
       reportsFolder?: Warehouse1cReportsFolderStatus;
     }
+  | { status: "error"; message: string };
+
+type ComparisonState =
+  | { status: "loading" }
+  | ({ status: "ready" } & Warehouse1cComparisonResponse)
   | { status: "error"; message: string };
 
 type SheetState =
@@ -91,7 +101,9 @@ export function Warehouse1cWorkspace() {
 
       {view === "uploads"
         ? <Warehouse1cUploadsView />
-        : <Warehouse1cStockBalancesView />}
+        : view === "comparison"
+          ? <Warehouse1cComparisonView />
+          : <Warehouse1cStockBalancesView />}
     </main>
   );
 }
@@ -281,6 +293,376 @@ function Warehouse1cStockBalancesView() {
         ) : null}
       </section>
     </>
+  );
+}
+
+/**
+ * Задача 162: остатки счёта 43 из 1С (тонны) рядом с оперативным складским учётом
+ * (штуки, переведённые в тонны по весу поддона) на одну дату — дату выгрузки.
+ * Строка — марка. Количество открывает, из чего оно сложено.
+ */
+function Warehouse1cComparisonView() {
+  const [reportDate, setReportDate] = useState<string>();
+  const [query, setQuery] = useState("");
+  const [state, setState] = useState<ComparisonState>({ status: "loading" });
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [isLoading, setIsLoading] = useState(true);
+  const [opened, setOpened] = useState<{ rowKey: string; kind: "operational" | "oneC" }>();
+  const preserveOnNextLoadRef = useRef(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const shouldPreserve = preserveOnNextLoadRef.current;
+
+    preserveOnNextLoadRef.current = false;
+    setIsLoading(true);
+    setState((current) =>
+      shouldPreserve && current.status === "ready" ? current : { status: "loading" });
+    requestWarehouse1cComparison(reportDate, { signal: controller.signal }).then((result) => {
+      if (controller.signal.aborted) return;
+
+      setIsLoading(false);
+      setState(result.status === "ready"
+        ? result
+        : {
+            status: "error",
+            message: readShortUserMessage(result.message, "Не удалось загрузить сравнение остатков."),
+          });
+    });
+
+    return () => controller.abort();
+  }, [reportDate, refreshVersion]);
+
+  const normalizedQuery = query.trim().toLocaleLowerCase("ru-RU");
+  const rows = state.status === "ready"
+    ? state.rows.filter((row) =>
+        `${row.brandName ?? warehouse1cUnmatchedLabel} ${row.nomenclature ?? ""}`
+          .toLocaleLowerCase("ru-RU")
+          .includes(normalizedQuery))
+    : [];
+  const availableDates = state.status === "ready" ? state.availableDates : [];
+  const selectedDate = state.status === "ready" ? state.reportDate ?? "" : reportDate ?? "";
+  const openedRow = state.status === "ready" && opened !== undefined
+    ? state.rows.find((row) => row.key === opened.rowKey)
+    : undefined;
+
+  return (
+    <>
+      <section className="laboratory-review-filters" aria-label="Фильтры сравнения">
+        <div className="laboratory-filters">
+          <label>
+            <span>Дата выгрузки</span>
+            <select
+              disabled={availableDates.length === 0}
+              value={selectedDate}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setOpened(undefined);
+                setReportDate(value);
+              }}
+            >
+              {availableDates.length === 0
+                ? <option value="">Нет загруженных отчётов</option>
+                : availableDates.map((date) => (
+                    <option key={date} value={date}>{formatDate(date)}</option>
+                  ))}
+            </select>
+          </label>
+          <label>
+            <span>Марка или наименование</span>
+            <input
+              type="search"
+              placeholder="Поиск по таблице"
+              value={query}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setQuery(value);
+              }}
+            />
+          </label>
+          <button
+            className="secondary-button warehouse-1c-refresh"
+            type="button"
+            disabled={isLoading}
+            onClick={() => {
+              preserveOnNextLoadRef.current = true;
+              setIsLoading(true);
+              setRefreshVersion((version) => version + 1);
+            }}
+          >
+            {isLoading && state.status === "ready" ? (
+              <LoadingIndicator label="Обновляем…" variant="button" />
+            ) : "Обновить"}
+          </button>
+        </div>
+      </section>
+
+      <section className="laboratory-history" aria-label="Сравнение остатков">
+        <div className="laboratory-history-heading">
+          <div>
+            <span className="eyebrow">1С и оперативный учёт</span>
+            <h2>Сравнение остатков</h2>
+          </div>
+          {state.status === "ready" && state.reportDate !== undefined ? (
+            <p className="warehouse-1c-source">
+              {`Счёт 43 по выгрузке «${state.fileName ?? ""}» за ${formatDate(state.reportDate)}; оперативный учёт — на конец этого же дня по Москве. Оперативный учёт переведён из штук в тонны по весу поддона, позиции без веса — отдельно в штуках.`}
+            </p>
+          ) : null}
+          {state.status === "ready" && state.isReadOnlySource ? (
+            <p className="warehouse-1c-source">
+              Данные 1С — основной базы: этот сайт показывает остатки и сам отчёты 1С не читает.
+            </p>
+          ) : null}
+        </div>
+
+        {state.status === "loading" ? (
+          <LoadingIndicator label="Загружаем сравнение…" variant="inline" />
+        ) : null}
+        {state.status === "error" ? (
+          <p className="laboratory-empty-note">{state.message}</p>
+        ) : null}
+        {state.status === "ready" ? (
+          <Warehouse1cComparisonTable
+            state={state}
+            rows={rows}
+            onOpen={(row, kind) => setOpened({ rowKey: row.key, kind })}
+          />
+        ) : null}
+      </section>
+
+      {state.status === "ready" && openedRow !== undefined && opened !== undefined ? (
+        <Warehouse1cComparisonDialog
+          kind={opened.kind}
+          reportDate={state.reportDate ?? ""}
+          row={openedRow}
+          onClose={() => setOpened(undefined)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function Warehouse1cComparisonTable({
+  state,
+  rows,
+  onOpen,
+}: {
+  state: Warehouse1cComparisonResponse;
+  rows: Warehouse1cComparisonRow[];
+  onOpen: (row: Warehouse1cComparisonRow, kind: "operational" | "oneC") => void;
+}) {
+  if (state.reportDate === undefined) {
+    return (
+      <p className="laboratory-empty-note">
+        Остатки из 1С по счёту 43 ещё не загружены: сравнивать пока нечего.
+      </p>
+    );
+  }
+  if (state.isQuantityMissing) {
+    return (
+      <p className="laboratory-empty-note">
+        В выгрузке за эту дату нет количества по номенклатуре, сравнить тонны нельзя.
+      </p>
+    );
+  }
+  if (state.rows.length === 0) {
+    return (
+      <p className="laboratory-empty-note">
+        За эту дату нет ни остатков в оперативном учёте, ни количества в 1С.
+      </p>
+    );
+  }
+  if (rows.length === 0) {
+    return <p className="laboratory-empty-note">По заданному поиску ничего не найдено.</p>;
+  }
+
+  return (
+    <div className="table-scroll laboratory-table-scroll history-table-scroll">
+      <ManagedTable
+        tableId="warehouse.comparison"
+        columns={["brand", "nomenclature", "oneC", "operational", "difference", "unweighted"]}
+        className="data-table laboratory-results-table warehouse-1c-table warehouse-1c-comparison-table"
+      >
+        <thead>
+          <tr>
+            <TableHeader className="warehouse-1c-name-cell">Марка</TableHeader>
+            <TableHeader className="warehouse-1c-name-cell">Наименование в 1С</TableHeader>
+            <TableHeader className="warehouse-1c-amount-cell">1С, т</TableHeader>
+            <TableHeader className="warehouse-1c-amount-cell">Оперативный учёт, т</TableHeader>
+            <TableHeader className="warehouse-1c-amount-cell">Разница, т</TableHeader>
+            <TableHeader className="warehouse-1c-amount-cell">Без веса, шт</TableHeader>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.key}>
+              <TableCell className="warehouse-1c-name-cell">
+                {row.brandName ?? warehouse1cUnmatchedLabel}
+              </TableCell>
+              <TableCell className="warehouse-1c-name-cell">{row.nomenclature ?? "—"}</TableCell>
+              <TableCell className="warehouse-1c-amount-cell">
+                {row.oneCTonnes === null ? "—" : (
+                  <button
+                    aria-label={`Из чего состоит остаток 1С: ${row.brandName ?? row.nomenclature ?? ""}`}
+                    className="board-assignment-link"
+                    type="button"
+                    onClick={() => onOpen(row, "oneC")}
+                  >
+                    {formatBalance(row.oneCTonnes)}
+                  </button>
+                )}
+              </TableCell>
+              <TableCell className="warehouse-1c-amount-cell">
+                {row.positions.length === 0 ? "—" : (
+                  <button
+                    aria-label={`Из чего состоит оперативный остаток: ${row.brandName ?? ""}`}
+                    className="board-assignment-link"
+                    type="button"
+                    onClick={() => onOpen(row, "operational")}
+                  >
+                    {formatBalance(row.operationalTonnes)}
+                  </button>
+                )}
+              </TableCell>
+              <TableCell className="warehouse-1c-amount-cell">
+                {row.differenceTonnes === null ? "—" : formatBalance(row.differenceTonnes)}
+              </TableCell>
+              <TableCell className="warehouse-1c-amount-cell">
+                {row.unweightedPieces === 0 ? "—" : formatBalance(String(row.unweightedPieces))}
+              </TableCell>
+            </tr>
+          ))}
+        </tbody>
+      </ManagedTable>
+    </div>
+  );
+}
+
+/** Окно «из чего сложено»: позиции оперативного учёта или строки 1С по складам. */
+function Warehouse1cComparisonDialog({
+  kind,
+  reportDate,
+  row,
+  onClose,
+}: {
+  kind: "operational" | "oneC";
+  reportDate: string;
+  row: Warehouse1cComparisonRow;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") onClose();
+    }
+
+    document.addEventListener("keydown", closeOnEscape);
+
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [onClose]);
+
+  const title = row.brandName ?? row.nomenclature ?? warehouse1cUnmatchedLabel;
+  let content: ReactNode;
+
+  if (kind === "oneC") {
+    content = (
+      <>
+        <p className="warehouse-1c-source">
+          {`Строки 1С по счёту 43 на ${formatDate(reportDate)}: итого ${formatBalance(row.oneCTonnes ?? "0")} т.`}
+        </p>
+        <div className="table-scroll laboratory-table-scroll">
+          <ManagedTable
+            tableId="warehouse.comparisonLines"
+            columns={["warehouse", "nomenclature", "quantity"]}
+            className="data-table laboratory-results-table warehouse-1c-compact-table warehouse-1c-table"
+          >
+            <thead>
+              <tr>
+                <TableHeader>Склад</TableHeader>
+                <TableHeader>Наименование</TableHeader>
+                <TableHeader className="warehouse-1c-amount-cell">Количество, т</TableHeader>
+              </tr>
+            </thead>
+            <tbody>
+              {row.oneCLines.map((line, index) => (
+                <tr key={`${line.warehouse}:${line.nomenclature}:${index}`}>
+                  <TableCell>{line.warehouse === "" ? "—" : line.warehouse}</TableCell>
+                  <TableCell>{line.nomenclature}</TableCell>
+                  <TableCell className="warehouse-1c-amount-cell">{formatBalance(line.quantity)}</TableCell>
+                </tr>
+              ))}
+            </tbody>
+          </ManagedTable>
+        </div>
+      </>
+    );
+  } else {
+    content = (
+      <>
+        <p className="warehouse-1c-source">
+          {`Позиции оперативного учёта на конец дня ${formatDate(reportDate)}: ${formatBalance(row.operationalTonnes)} т${
+            row.unweightedPieces > 0
+              ? `, без веса поддона ещё ${formatBalance(String(row.unweightedPieces))} шт`
+              : ""
+          }.`}
+        </p>
+        <div className="table-scroll laboratory-table-scroll">
+          <ManagedTable
+            tableId="warehouse.comparisonPositions"
+            columns={["releaseDate", "normative", "stock", "reserved", "weight"]}
+            className="data-table laboratory-results-table warehouse-1c-compact-table warehouse-1c-table"
+          >
+            <thead>
+              <tr>
+                <TableHeader>Дата выпуска</TableHeader>
+                <TableHeader>Норматив</TableHeader>
+                <TableHeader className="warehouse-1c-amount-cell">Остаток на дату, шт</TableHeader>
+                <TableHeader className="warehouse-1c-amount-cell">Забронировано на дату, шт</TableHeader>
+                <TableHeader className="warehouse-1c-amount-cell">Вес, т</TableHeader>
+              </tr>
+            </thead>
+            <tbody>
+              {row.positions.map((position) => (
+                <tr key={position.itemId}>
+                  <TableCell>{formatDate(position.releaseDate)}</TableCell>
+                  <TableCell>{position.normativeDocument === "" ? "—" : position.normativeDocument}</TableCell>
+                  <TableCell className="warehouse-1c-amount-cell">{formatBalance(String(position.stockPieces))}</TableCell>
+                  <TableCell className="warehouse-1c-amount-cell">{formatBalance(String(position.reservedPieces))}</TableCell>
+                  <TableCell className="warehouse-1c-amount-cell">
+                    {position.tonnes === null ? "без веса" : formatBalance(position.tonnes)}
+                  </TableCell>
+                </tr>
+              ))}
+            </tbody>
+          </ManagedTable>
+        </div>
+      </>
+    );
+  }
+
+  return createPortal(
+    <div
+      className="admin-db-modal-backdrop"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section
+        aria-label={kind === "oneC" ? `Остаток 1С: ${title}` : `Оперативный остаток: ${title}`}
+        aria-modal="true"
+        className="admin-db-editor product-warehouse-dialog warehouse-1c-comparison-dialog"
+        role="dialog"
+      >
+        <div className="product-warehouse-dialog-nav">
+          <h3>{kind === "oneC" ? `Остаток 1С · ${title}` : `Оперативный учёт · ${title}`}</h3>
+          <button className="secondary-button" type="button" onClick={onClose}>
+            Закрыть
+          </button>
+        </div>
+        {content}
+      </section>
+    </div>,
+    document.body,
   );
 }
 

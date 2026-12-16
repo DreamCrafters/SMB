@@ -342,6 +342,9 @@ const IncidentLocationsWorkspace = lazy(() =>
 const DispatcherEquipmentWorkspace = lazy(() =>
   import("./DispatcherEquipment").then((module) => ({ default: module.DispatcherEquipmentWorkspace })),
 );
+const Warehouse1cBrandMatchesWorkspace = lazy(() =>
+  import("./Warehouse1cBrandMatches").then((module) => ({ default: module.Warehouse1cBrandMatchesWorkspace })),
+);
 const NotificationSettingsWorkspace = lazy(() =>
   import("./NotificationSettings").then((module) => ({ default: module.NotificationSettingsWorkspace })),
 );
@@ -11981,7 +11984,8 @@ function AdminAccountsWorkspace({
   const canManageAccess = hasCapability(profile, "platform.manage_access");
   const canManageIncidentLocations = hasCapability(profile, "platform.manage_incident_locations");
   const canManageDispatcherEquipment = hasCapability(profile, "platform.manage_dispatcher_equipment");
-  const canManageReferences = canManageIncidentLocations || canManageDispatcherEquipment;
+  const canManageWarehouse1cBrandMatches = hasCapability(profile, "platform.manage_warehouse_1c_brand_matches");
+  const canManageReferences = canManageIncidentLocations || canManageDispatcherEquipment || canManageWarehouse1cBrandMatches;
   const [accountsState, setAccountsState] = useState<AdminAccountsLoadState>({
     status: "loading",
     message: "Загружаем учётные записи.",
@@ -13429,6 +13433,9 @@ function AdminAccountsWorkspace({
               ) : null}
               {canManageDispatcherEquipment ? (
                 <DispatcherEquipmentWorkspace onShowToast={onShowToast} />
+              ) : null}
+              {canManageWarehouse1cBrandMatches ? (
+                <Warehouse1cBrandMatchesWorkspace onShowToast={onShowToast} />
               ) : null}
             </div>
           </div>

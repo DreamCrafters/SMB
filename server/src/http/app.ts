@@ -43,6 +43,25 @@ import {
   type DispatcherEquipmentRepository,
 } from "../repositories/dispatcherEquipmentRepository.js";
 import { validateDispatcherEquipmentAddRequest } from "../contracts/dispatcherEquipment.js";
+import {
+  Warehouse1cBrandMatchBrandNotFoundError,
+  Warehouse1cBrandMatchTakenError,
+  type Warehouse1cBrandMatchRepository,
+} from "../repositories/warehouse1cBrandMatchRepository.js";
+import {
+  readWarehouse1cComparisonDate,
+  validateWarehouse1cBrandMatchRequest,
+  warehouse1cComparisonAccountCode,
+  warehouse1cNameKey,
+  warehouse1cUnmatchedLabel,
+  type Warehouse1cBrandMatchesResponse,
+  type Warehouse1cComparisonResponse,
+} from "../contracts/warehouse1cComparison.js";
+import {
+  buildWarehouse1cBrandMatchRows,
+  buildWarehouse1cComparison,
+  warehouse1cComparisonCutoff,
+} from "../domain/warehouse1cComparison.js";
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { ServerConfig } from "../config/env.js";
@@ -555,6 +574,7 @@ type AppDependencies = {
   tableLayouts?: TableLayoutsRepository;
   incidentLocations?: IncidentLocationsRepository;
   dispatcherEquipment?: DispatcherEquipmentRepository;
+  warehouse1cBrandMatches?: Warehouse1cBrandMatchRepository;
   productWarehouse?: ProductWarehouseRepository;
   dispatcherSpreadsheetImport?: DispatcherSpreadsheetImportService;
   productionPlans?: ProductionPlansRepository;
@@ -635,6 +655,9 @@ const maxBoardAssignmentDocumentBytes = 10_000_000;
 const warehouse1cUploadPath = "/api/upload-report";
 const warehouse1cStockBalancesPath = "/api/warehouse-1c/stock-balances";
 const warehouse1cUploadsPath = "/api/warehouse-1c/uploads";
+const warehouse1cComparisonPath = "/api/warehouse-1c/comparison";
+const warehouse1cBrandMatchesPath = "/api/warehouse-1c/brand-matches";
+const warehouse1cBrandMatchPathPattern = /^\/api\/warehouse-1c\/brand-matches\/([^/]+)$/u;
 /** Журнал открывается последними выгрузками: их по одной в день. */
 const defaultWarehouse1cUploadListSize = 50;
 const warehouse1cUploadFilePathPattern =
@@ -720,6 +743,7 @@ export function createApiServer({
   tableLayouts,
   incidentLocations,
   dispatcherEquipment,
+  warehouse1cBrandMatches,
   productWarehouse,
   dispatcherSpreadsheetImport,
   productionPlans,
@@ -1867,6 +1891,42 @@ export function createApiServer({
           authService,
           accounts,
           warehouse1c,
+        });
+        return;
+      }
+
+      if (url.pathname === warehouse1cComparisonPath) {
+        await handleWarehouse1cComparison({
+          req,
+          res,
+          url,
+          config,
+          devSessions,
+          authService,
+          accounts,
+          warehouse1c,
+          warehouse1cBrandMatches,
+        });
+        return;
+      }
+
+      const warehouse1cBrandMatchMatch = warehouse1cBrandMatchPathPattern.exec(url.pathname);
+
+      if (url.pathname === warehouse1cBrandMatchesPath || warehouse1cBrandMatchMatch !== null) {
+        await handleWarehouse1cBrandMatches({
+          req,
+          res,
+          brandId: warehouse1cBrandMatchMatch === null
+            ? undefined
+            : decodeURIComponent(warehouse1cBrandMatchMatch[1] ?? ""),
+          config,
+          devSessions,
+          authService,
+          accounts,
+          warehouse1c,
+          warehouse1cBrandMatches,
+          audit,
+          databaseTransaction,
         });
         return;
       }
@@ -11811,6 +11871,240 @@ async function handleWarehouse1cStockBalances({
     ...(report === undefined ? {} : { report }),
     ...(warehouse1c.isReadOnly ? { isReadOnlySource: true } : {}),
   });
+}
+
+/**
+ * Задача 162: сравнение остатков 1С по счёту 43 с оперативным складским учётом на
+ * одну дату выгрузки. Открывает его та же capability, что и остатки 1С. Отчёт 1С
+ * читается из хранилища 1С (в тесте — из основной базы), а марки, журнал
+ * сопоставлений и оперативный учёт — из базы самого экземпляра.
+ */
+async function handleWarehouse1cComparison({
+  req,
+  res,
+  url,
+  config,
+  devSessions,
+  authService,
+  accounts,
+  warehouse1c,
+  warehouse1cBrandMatches,
+}: AccessDependencies & {
+  req: IncomingMessage;
+  res: ServerResponse;
+  url: URL;
+  warehouse1c: Warehouse1cRepository | undefined;
+  warehouse1cBrandMatches: Warehouse1cBrandMatchRepository | undefined;
+}) {
+  if (req.method !== "GET") {
+    sendJson(res, 405, {
+      error: { code: "access_denied", message: "Сравнение остатков доступно только методом GET." },
+    });
+    return;
+  }
+
+  const access = await requireCapability(req, res, {
+    config,
+    devSessions,
+    authService,
+    accounts,
+    capability: "business.view_warehouse_1c",
+    message: "Просмотр сравнения остатков недоступен.",
+  });
+
+  if (access === undefined) return;
+
+  const requestedDate = readWarehouse1cComparisonDate(url.searchParams.get("reportDate"));
+  if (!requestedDate.ok) {
+    sendJson(res, 400, { error: { code: "invalid_response", message: requestedDate.message } });
+    return;
+  }
+  if (warehouse1c === undefined || warehouse1cBrandMatches === undefined) {
+    sendJson(res, 503, {
+      error: { code: "server_error", message: "Сравнение остатков недоступно." },
+    });
+    return;
+  }
+
+  const readOnly = warehouse1c.isReadOnly ? { isReadOnlySource: true as const } : {};
+  const availableDates = await warehouse1c.listReportDates(warehouse1cComparisonAccountCode);
+  const reportDate = requestedDate.value !== undefined && availableDates.includes(requestedDate.value)
+    ? requestedDate.value
+    : availableDates[0];
+  const report = reportDate === undefined
+    ? undefined
+    : await warehouse1c.readStockReport({ accountCode: warehouse1cComparisonAccountCode, reportDate });
+
+  if (report === undefined) {
+    const empty: Warehouse1cComparisonResponse = { availableDates, rows: [], ...readOnly };
+    sendJson(res, 200, empty);
+    return;
+  }
+
+  const cutoff = warehouse1cComparisonCutoff(report.reportDate);
+  const [brands, explicit, nomenclatures, operational] = await Promise.all([
+    warehouse1cBrandMatches.listBrands(),
+    warehouse1cBrandMatches.listExplicitMatches(),
+    warehouse1c.listNomenclatures(warehouse1cComparisonAccountCode),
+    warehouse1cBrandMatches.readOperationalAt(cutoff),
+  ]);
+  const comparison = buildWarehouse1cComparison({
+    brands,
+    explicit,
+    nomenclatures,
+    balances: report.balances,
+    items: operational.items,
+    reservations: operational.reservations,
+  });
+  const response: Warehouse1cComparisonResponse = {
+    availableDates,
+    reportDate: report.reportDate,
+    fileName: report.fileName,
+    operationalAsOf: cutoff.toISOString(),
+    ...(comparison.isQuantityMissing ? { isQuantityMissing: true } : {}),
+    rows: comparison.rows,
+    ...readOnly,
+  };
+
+  sendJson(res, 200, response);
+}
+
+/**
+ * Журнал сопоставлений марок с наименованиями 1С («Учётные записи → Справочники»).
+ * Читать и менять его может держатель права раздела «Учётные записи»; наименования
+ * 1С берутся из хранилища 1С (читаются и в тесте), сопоставления пишутся в базу самого
+ * экземпляра, поэтому запись работает и там, где хранилище 1С открыто только для чтения.
+ */
+async function handleWarehouse1cBrandMatches({
+  req,
+  res,
+  brandId,
+  config,
+  devSessions,
+  authService,
+  accounts,
+  warehouse1c,
+  warehouse1cBrandMatches,
+  audit,
+  databaseTransaction,
+}: AccessDependencies & {
+  req: IncomingMessage;
+  res: ServerResponse;
+  brandId: string | undefined;
+  warehouse1c: Warehouse1cRepository | undefined;
+  warehouse1cBrandMatches: Warehouse1cBrandMatchRepository | undefined;
+  audit: AuditRepository;
+  databaseTransaction: DatabaseTransactionRunner;
+}) {
+  const access = await requireCapability(req, res, {
+    config,
+    devSessions,
+    authService,
+    accounts,
+    capability: "platform.manage_warehouse_1c_brand_matches",
+    message: "Журнал сопоставлений ведёт администратор.",
+  });
+  if (access === undefined) return;
+
+  const allowedMethod = brandId === undefined ? "GET" : "PUT";
+  if (req.method !== allowedMethod) {
+    sendJson(res, 405, { error: { code: "access_denied", message: `Используйте ${allowedMethod}.` } });
+    return;
+  }
+  if (warehouse1c === undefined || warehouse1cBrandMatches === undefined) {
+    sendJson(res, 503, { error: { code: "server_error", message: "Журнал сопоставлений недоступен." } });
+    return;
+  }
+
+  const readState = async (): Promise<Warehouse1cBrandMatchesResponse> => {
+    const [brands, explicit, nomenclatures] = await Promise.all([
+      warehouse1cBrandMatches.listBrands(),
+      warehouse1cBrandMatches.listExplicitMatches(),
+      warehouse1c.listNomenclatures(warehouse1cComparisonAccountCode),
+    ]);
+
+    return {
+      brands: buildWarehouse1cBrandMatchRows({ brands, explicit, nomenclatures }),
+      nomenclatures: dedupeWarehouse1cNomenclatures(nomenclatures),
+    };
+  };
+
+  if (brandId === undefined) {
+    sendJson(res, 200, await readState());
+    return;
+  }
+
+  const validation = validateWarehouse1cBrandMatchRequest(await readJsonBody(req));
+  if (!validation.ok) {
+    sendJson(res, 400, { error: { code: "invalid_response", message: validation.message } });
+    return;
+  }
+  // Пара выбирается из того, что 1С действительно присылала: выдуманное имя сравнения не даст.
+  let nomenclature: string | null = null;
+  if (validation.value.nomenclature !== null) {
+    const key = warehouse1cNameKey(validation.value.nomenclature);
+    const known = (await warehouse1c.listNomenclatures(warehouse1cComparisonAccountCode))
+      .find((name) => warehouse1cNameKey(name) === key);
+    if (known === undefined) {
+      sendJson(res, 400, {
+        error: { code: "invalid_response", message: "Такого наименования нет среди остатков 1С по счёту 43." },
+      });
+      return;
+    }
+    nomenclature = known;
+  }
+
+  try {
+    await runAuditedMutation({
+      transaction: databaseTransaction,
+      audit,
+      mutate: () => warehouse1cBrandMatches.setMatch({
+        brandId,
+        nomenclature,
+        actor: { userId: access.profile.userId, displayName: access.profile.displayName },
+      }),
+      buildEvent: (change) => ({
+        actor: buildAuditActor(access.profile),
+        category: "administration",
+        action: "admin.warehouse_1c_brand_match_update",
+        summary: `Сопоставление марки с 1С: ${change.brand.name} — ${change.after ?? warehouse1cUnmatchedLabel}`,
+        details: [
+          { label: "Марка", value: change.brand.name },
+          { label: "Было", value: change.before === undefined ? "не задано" : change.before ?? warehouse1cUnmatchedLabel },
+          { label: "Стало", value: change.after ?? warehouse1cUnmatchedLabel },
+        ],
+        targetType: "warehouse_1c_brand_match",
+        targetId: change.brand.id,
+      }),
+    });
+  } catch (error) {
+    if (error instanceof Warehouse1cBrandMatchBrandNotFoundError) {
+      sendJson(res, 404, { error: { code: "not_found", message: error.message } });
+      return;
+    }
+    if (error instanceof Warehouse1cBrandMatchTakenError) {
+      sendJson(res, 409, { error: { code: "conflict", message: error.message } });
+      return;
+    }
+    throw error;
+  }
+  sendJson(res, 200, await readState());
+}
+
+/** Наименования для выпадающего списка: одно имя в разном регистре и с лишними пробелами — одно. */
+function dedupeWarehouse1cNomenclatures(names: readonly string[]) {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const name of names) {
+    const key = warehouse1cNameKey(name);
+
+    if (key === "" || seen.has(key)) continue;
+    seen.add(key);
+    result.push(name);
+  }
+
+  return result.sort((left, right) => left.localeCompare(right, "ru"));
 }
 
 /**

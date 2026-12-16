@@ -135,6 +135,15 @@ import type { RailwayWagonsRepository } from "../repositories/railwayWagonsRepos
 import type { RailwayReferenceRepository } from "../repositories/railwayReferenceRepository.js";
 import type { RailwayWagonOrder } from "../contracts/railwayWagons.js";
 import { createApiServer } from "./app.js";
+import {
+  Warehouse1cBrandMatchBrandNotFoundError,
+  Warehouse1cBrandMatchTakenError,
+  type Warehouse1cBrandMatchRepository,
+} from "../repositories/warehouse1cBrandMatchRepository.js";
+import type {
+  Warehouse1cBrandMatchesResponse,
+  Warehouse1cComparisonResponse,
+} from "../contracts/warehouse1cComparison.js";
 import { createDirectorAssignmentsService } from "../domain/directorAssignmentsService.js";
 import type { CollegiumInitiativesService } from "../domain/collegiumInitiativesService.js";
 import type { CollegiumMeetingsService } from "../domain/collegiumMeetingsService.js";
@@ -15228,6 +15237,7 @@ function buildUploadWarehouse(options: { isReadOnly?: boolean } = {}) {
     async readUploadFile() { return undefined; },
     async listAccounts() { return []; },
     async listReportDates() { return []; },
+    async listNomenclatures() { return []; },
     async readStockReport() { return undefined; },
     async saveStockReport(input) {
       saved.push(input);
@@ -15652,6 +15662,7 @@ test("1C stock balances open only for the warehouse tab capability", async () =>
       ];
     },
     async listReportDates() { return ["2026-08-23", "2026-08-22"]; },
+    async listNomenclatures() { return []; },
     async readStockReport(input) {
       requestedDates.push(input.reportDate ?? "latest");
       return {
@@ -15726,6 +15737,214 @@ test("1C stock balances open only for the warehouse tab capability", async () =>
   }
 });
 
+/**
+ * Задача 162. Тестовая среда читает 1С из основной базы (только чтение), а журнал сопоставлений и склад
+ * у неё свои: запись сопоставления проходит при `isReadOnly` у хранилища 1С и не трогает его.
+ */
+test("1C comparison and brand matches: access, read-only 1C source, audit and instance gate", async () => {
+  const profile = buildProductionProfile("business_owner");
+  profile.activeAccess.capabilities = [];
+  profile.activeAccess.navigationItems = ["business.warehouse_1c"];
+  const cutoffs: string[] = [];
+  const storedMatches = new Map<string, string | null>();
+  const brands = [{ id: "b1", name: "ША-8, т" }, { id: "b2", name: "ШБ-5" }, { id: "b3", name: "ШП-1" }];
+  const events: string[] = [];
+  let inTransaction = false;
+  let auditFails = false;
+  const warehouse1c: Warehouse1cRepository = {
+    isReadOnly: true,
+    async recordUpload() { throw new Error("read-only source is never written"); },
+    async hasUpload() { return false; },
+    async markUploadParsed() { throw new Error("read-only source is never written"); },
+    async listUploads() { return []; },
+    async readUploadFile() { return undefined; },
+    async listAccounts() { return [{ code: "43", label: "Счёт 43 (Готовая продукция)" }]; },
+    async listReportDates() { return ["2026-12-15", "2026-12-14"]; },
+    async listNomenclatures() { return ["Прочее", "ША-8", "ШБ-5", "ШП-1"]; },
+    async readStockReport(input) {
+      return {
+        accountCode: input.accountCode,
+        accountLabel: "Счёт 43 (Готовая продукция)",
+        reportDate: input.reportDate ?? "2026-12-15",
+        fileName: "Остатки.xlsx",
+        importedAt: "2026-12-15T06:30:00.000Z",
+        balances: [
+          { nomenclature: "ША-8", warehouse: "Центральный склад", openingBalance: "", closingBalance: "", openingQuantity: "", closingQuantity: "10.5" },
+          { nomenclature: "Прочее", warehouse: "Склад 2", openingBalance: "", closingBalance: "", openingQuantity: "", closingQuantity: "2" },
+        ],
+      };
+    },
+    async saveStockReport() { throw new Error("read-only source is never written"); },
+  };
+  const brandMatches: Warehouse1cBrandMatchRepository = {
+    async listBrands() { return brands; },
+    async listExplicitMatches() {
+      return [...storedMatches].map(([brandId, nomenclature]) => ({ brandId, nomenclature }));
+    },
+    async setMatch({ brandId, nomenclature }) {
+      assert.equal(inTransaction, true);
+      const brand = brands.find((candidate) => candidate.id === brandId);
+      if (brand === undefined) throw new Warehouse1cBrandMatchBrandNotFoundError();
+      for (const [otherId, value] of storedMatches) {
+        if (otherId !== brandId && value !== null && value === nomenclature) {
+          throw new Warehouse1cBrandMatchTakenError(brands.find((candidate) => candidate.id === otherId)?.name ?? "");
+        }
+      }
+      const before = storedMatches.has(brandId) ? storedMatches.get(brandId) ?? null : undefined;
+      storedMatches.set(brandId, nomenclature);
+      return { brand, before, after: nomenclature };
+    },
+    async readOperationalAt(cutoff) {
+      cutoffs.push(cutoff.toISOString());
+      return {
+        items: [{
+          id: "i1", productBrand: "ША-8, т", normativeDocument: "ГОСТ", releaseDate: "2026-12-01",
+          piecesPerPallet: 100, palletWeight: "1.280", stockPieces: 500,
+        }],
+        reservations: [],
+      };
+    },
+  };
+  const run = async (
+    instance: ServerConfig["instance"],
+    check: (baseUrl: string, headers: Record<string, string>) => Promise<void>,
+  ) => {
+    const server = createApiServer({
+      config: { ...productionConfig, ...(instance === undefined ? {} : { instance }) },
+      dispatcherSubmissions,
+      referenceDataSource: emptyReferenceDataSource,
+      authService: buildAuthService({ profile }),
+      warehouse1c,
+      warehouse1cBrandMatches: brandMatches,
+      audit: {
+        async record(event) {
+          assert.equal(inTransaction, true);
+          if (auditFails) throw new Error("audit unavailable");
+          events.push(`${event.action}:${event.targetType}:${event.targetId}:${event.details?.map((detail) => detail.value).join("|")}`);
+        },
+        async listReport() { throw new Error("unused"); },
+      },
+      databaseTransaction: {
+        async run(operation) {
+          const before = new Map(storedMatches);
+          inTransaction = true;
+          try { return await operation(); }
+          catch (error) {
+            storedMatches.clear();
+            for (const [key, value] of before) storedMatches.set(key, value);
+            throw error;
+          } finally { inTransaction = false; }
+        },
+      },
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      await check(
+        `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+        { "Content-Type": "application/json", Cookie: `${productionConfig.session.cookieName}=prod-session` },
+      );
+    } finally {
+      server.close();
+      await once(server, "close");
+    }
+  };
+
+  await run(undefined, async (baseUrl, headers) => {
+    const comparison = `${baseUrl}/api/warehouse-1c/comparison`;
+    const matches = `${baseUrl}/api/warehouse-1c/brand-matches`;
+    assert.equal((await fetch(comparison)).status, 401);
+    assert.equal((await fetch(matches)).status, 401);
+    assert.equal((await fetch(comparison, { headers })).status, 403);
+    assert.equal((await fetch(matches, { headers })).status, 403);
+
+    // The tab alone shows the comparison and never the journal.
+    profile.activeAccess.capabilities = ["business.view_warehouse_1c"];
+    assert.equal((await fetch(matches, { headers })).status, 403);
+    assert.equal((await fetch(`${matches}/b1`, { method: "PUT", headers, body: JSON.stringify({ nomenclature: null }) })).status, 403);
+    assert.equal((await fetch(comparison, { method: "POST", headers })).status, 405);
+    for (const date of ["15.12.2026", "2026-02-30", "x"]) {
+      assert.equal((await fetch(`${comparison}?reportDate=${date}`, { headers })).status, 400, date);
+    }
+    assert.deepEqual(cutoffs, []);
+
+    const latest = await (await fetch(comparison, { headers })).json() as Warehouse1cComparisonResponse;
+    // Operational stock is taken at the end of the report day in Moscow time: 21:00 UTC.
+    assert.deepEqual(cutoffs, ["2026-12-15T21:00:00.000Z"]);
+    assert.equal(latest.reportDate, "2026-12-15");
+    assert.equal(latest.isReadOnlySource, true);
+    assert.equal(latest.operationalAsOf, "2026-12-15T21:00:00.000Z");
+    // «ША-8, т» is matched to «ША-8» automatically; the other 1C line stays without a brand.
+    assert.deepEqual(latest.rows.map((row) => [row.brandName, row.nomenclature, row.oneCTonnes, row.operationalTonnes, row.differenceTonnes]), [
+      ["ША-8, т", "ША-8", "10.5", "6.4", "4.1"],
+      [null, "Прочее", "2", "0", null],
+    ]);
+    // A date without a report falls back to the latest one; an existing older one is read as asked.
+    assert.equal(((await (await fetch(`${comparison}?reportDate=2026-01-01`, { headers })).json()) as Warehouse1cComparisonResponse).reportDate, "2026-12-15");
+    await fetch(`${comparison}?reportDate=2026-12-14`, { headers });
+    assert.equal(cutoffs.at(-1), "2026-12-14T21:00:00.000Z");
+
+    // The journal belongs to the administrator right.
+    profile.activeAccess.capabilities = ["platform.manage_warehouse_1c_brand_matches"];
+    assert.equal((await fetch(comparison, { headers })).status, 403);
+    const initial = await (await fetch(matches, { headers })).json() as Warehouse1cBrandMatchesResponse;
+    assert.deepEqual(initial.nomenclatures, ["ША-8", "Прочее", "ШБ-5", "ШП-1"].sort((left, right) => left.localeCompare(right, "ru")));
+    assert.deepEqual(initial.brands.map((brand) => [brand.brandName, brand.nomenclature, brand.isAutomatic]), [
+      ["ША-8, т", "ША-8", true],
+      ["ШБ-5", "ШБ-5", true],
+      ["ШП-1", "ШП-1", true],
+    ]);
+    assert.equal((await fetch(matches, { method: "POST", headers, body: "{}" })).status, 405);
+    assert.equal((await fetch(`${matches}/b1`, { headers })).status, 405);
+
+    const put = (brandId: string, body: unknown) =>
+      fetch(`${matches}/${brandId}`, { method: "PUT", headers, body: JSON.stringify(body) });
+    for (const body of [{}, { nomenclature: "" }, { nomenclature: 5 }]) {
+      assert.equal((await put("b1", body)).status, 400, JSON.stringify(body));
+    }
+    // Only a name that 1C really sent can be chosen.
+    assert.equal((await put("b1", { nomenclature: "Выдуманное" })).status, 400);
+    assert.equal((await put("nope", { nomenclature: null })).status, 404);
+    assert.deepEqual(events, []);
+
+    // The write goes to the instance's own database although the 1C source is read-only, and it is audited.
+    const saved = await put("b2", { nomenclature: "  шб-5 " });
+    assert.equal(saved.status, 200);
+    assert.deepEqual([...storedMatches], [["b2", "ШБ-5"]]);
+    assert.deepEqual(events, ["admin.warehouse_1c_brand_match_update:warehouse_1c_brand_match:b2:ШБ-5|не задано|ШБ-5"]);
+    const afterSave = await saved.json() as Warehouse1cBrandMatchesResponse;
+    assert.deepEqual(afterSave.brands.find((brand) => brand.brandId === "b2"), {
+      brandId: "b2", brandName: "ШБ-5", nomenclature: "ШБ-5", isAutomatic: false,
+    });
+
+    // One 1C name belongs to one brand.
+    const taken = await put("b3", { nomenclature: "ШБ-5" });
+    assert.equal(taken.status, 409);
+    assert.match(((await taken.json()) as { error: { message: string } }).error.message, /«ШБ-5»/u);
+
+    // A failed audit rolls the match back.
+    auditFails = true;
+    assert.equal((await put("b3", { nomenclature: null })).status, 500);
+    assert.equal(storedMatches.has("b3"), false);
+    auditFails = false;
+    assert.equal((await put("b3", { nomenclature: null })).status, 200);
+    assert.equal(storedMatches.get("b3"), null);
+    assert.equal(events.at(-1), "admin.warehouse_1c_brand_match_update:warehouse_1c_brand_match:b3:ШП-1|не задано|Не сопоставлено");
+  });
+
+  // An instance without «Склад 1С» has neither the comparison nor the journal, whatever rights the profile lists.
+  profile.activeAccess.capabilities = ["business.view_warehouse_1c", "platform.manage_warehouse_1c_brand_matches"];
+  await run({ navigation: ["business.settings"] } as ServerConfig["instance"], async (baseUrl, headers) => {
+    for (const path of ["/api/warehouse-1c/comparison", "/api/warehouse-1c/brand-matches", "/api/warehouse-1c/brand-matches/b1"]) {
+      assert.equal((await fetch(`${baseUrl}${path}`, { headers })).status, 404, path);
+    }
+  });
+  await run({ navigation: ["business.warehouse_1c"] } as ServerConfig["instance"], async (baseUrl, headers) => {
+    assert.equal((await fetch(`${baseUrl}/api/warehouse-1c/comparison`, { headers })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/warehouse-1c/brand-matches`, { headers })).status, 200);
+  });
+});
+
 test("1C stored upload is parsed again on demand", async () => {
   const profile: ServerUserProfile = {
     ...buildProductionProfile("business_owner"),
@@ -15753,6 +15972,7 @@ test("1C stored upload is parsed again on demand", async () => {
     },
     async listAccounts() { return []; },
     async listReportDates() { return []; },
+    async listNomenclatures() { return []; },
     async readStockReport() { return undefined; },
     async saveStockReport(input) {
       saved.push(input);
@@ -15876,6 +16096,7 @@ test("1C upload journal and its files open only for the warehouse tab capability
     },
     async listAccounts() { return []; },
     async listReportDates() { return []; },
+    async listNomenclatures() { return []; },
     async readStockReport() { return undefined; },
     async saveStockReport() { throw new Error("not used"); },
   };
@@ -16007,6 +16228,7 @@ test("1C upload journal reports an unconfigured reports folder as disabled", asy
     async readUploadFile() { return undefined; },
     async listAccounts() { return []; },
     async listReportDates() { return []; },
+    async listNomenclatures() { return []; },
     async readStockReport() { return undefined; },
     async saveStockReport() { throw new Error("not used"); },
   };
@@ -16064,6 +16286,7 @@ test("read-only warehouse source serves balances and the journal without a repor
       return [{ code: "43", label: "Счёт 43 (Готовая продукция)" }];
     },
     async listReportDates() { return ["2026-08-23"]; },
+    async listNomenclatures() { return []; },
     async readStockReport(input) {
       return {
         accountCode: input.accountCode,

@@ -96,6 +96,16 @@ test("the dispatcher equipment right of «Учётные записи» exists o
   assert.equal(isInstanceApiPath(["business.dispatcher_form"], "/api/dispatcher/equipment/x"), true);
 });
 
+test("the 1C brand matches right of «Учётные записи» exists only with the «Склад 1С» section (задача 162)", () => {
+  const admin: AccountCapability[] = ["platform.manage_users", "platform.manage_warehouse_1c_brand_matches"];
+  assert.deepEqual(filterInstanceCapabilities(foundation, admin), ["platform.manage_users"]);
+  assert.deepEqual(filterInstanceCapabilities(["business.settings", "business.dispatcher_form"], admin), ["platform.manage_users"]);
+  assert.deepEqual(filterInstanceCapabilities(["business.settings", "business.warehouse_1c"], admin), admin);
+  assert.equal(isInstanceApiPath(foundation, "/api/warehouse-1c/brand-matches"), false);
+  assert.equal(isInstanceApiPath(foundation, "/api/warehouse-1c/comparison"), false);
+  assert.equal(isInstanceApiPath(["business.warehouse_1c"], "/api/warehouse-1c/brand-matches/x"), true);
+});
+
 test("the product warehouse exists only in an instance that lists its section (задача 161)", () => {
   const roles: AccountCapability[] = [
     "business.view_product_warehouse",

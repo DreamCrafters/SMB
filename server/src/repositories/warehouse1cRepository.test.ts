@@ -260,6 +260,18 @@ test("upload lookup asks the journal for one file key without reading the blob",
   ]);
 });
 
+test("the nomenclature list of an account is read even from a read-only source", async () => {
+  const queries: { sql: string; parameters?: unknown[] }[] = [];
+  const repository = createWarehouse1cRepository(
+    buildPool(queries, () => [[{ nomenclature: "ША-8" }, { nomenclature: "ШБ-5" }], []]),
+    { isReadOnly: true },
+  );
+
+  assert.deepEqual(await repository.listNomenclatures("43"), ["ША-8", "ШБ-5"]);
+  assert.match(queries[0]?.sql ?? "", /select distinct balances\.nomenclature[\s\S]*account_code = \?/u);
+  assert.deepEqual(queries[0]?.parameters, ["43"]);
+});
+
 function buildPool(
   queries: { sql: string; parameters?: unknown[] }[],
   respond: (sql: string) => [unknown[], unknown[]],

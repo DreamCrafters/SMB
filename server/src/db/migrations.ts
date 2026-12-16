@@ -5495,6 +5495,46 @@ const migrations: Migration[] = [
       "alter table product_warehouse_items modify column chamotte varchar(16) null",
     ],
   },
+  {
+    /**
+     * Задача 162: сравнение остатков 1С (счёт 43) с оперативным складским учётом.
+     * Журнал сопоставлений: марка Журнала марок → наименование номенклатуры 1С.
+     * Строка есть только у марки, которую сопоставил человек; `nomenclature = null` —
+     * явное «не сопоставлено», оно отключает автоподбор по имени. Наименование 1С
+     * уникально: одно наименование относится к одной марке. Таблица живёт в базе
+     * самого экземпляра (в тесте остатки 1С читаются из основной базы, а журнал
+     * остаётся своим). Самих сопоставлений миграция не вносит. Право ведения
+     * журнала выводится из раздела «Учётные записи»; должности с ним получают его
+     * сразу, как право оборудования дневного отчёта.
+     */
+    id: "111_warehouse_1c_brand_matches",
+    statements: [
+      `create table if not exists warehouse_1c_brand_matches (
+        brand_id char(36) not null primary key,
+        nomenclature varchar(255) null,
+        updated_by_user_id varchar(120) not null,
+        updated_by_display_name varchar(255) not null,
+        updated_at timestamp(3) not null default current_timestamp(3),
+        unique key uniq_warehouse_1c_brand_matches_nomenclature (nomenclature)
+      ) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci;`,
+      addPositionJsonValue(
+        "capabilities",
+        "platform.manage_warehouse_1c_brand_matches",
+        "json_contains(navigation_items, json_quote('admin.accounts'))",
+      ),
+      `update account_accesses accesses
+        set capabilities = json_array_append(capabilities, '$', 'platform.manage_warehouse_1c_brand_matches')
+        where not json_contains(accesses.capabilities, json_quote('platform.manage_warehouse_1c_brand_matches'))
+          and exists (
+            select 1 from account_positions positions
+            where json_contains(
+                coalesce(accesses.position_codes, json_array(accesses.position_code)),
+                json_quote(positions.id)
+              )
+              and json_contains(positions.capabilities, json_quote('platform.manage_warehouse_1c_brand_matches'))
+          );`,
+    ],
+  },
 ];
 
 function removePositionJsonValue(

@@ -6,6 +6,7 @@
  */
 export const warehouse1cReportViews = [
   { id: "stock_balances", label: "Остатки" },
+  { id: "comparison", label: "Сравнение с оперативным учётом" },
   { id: "uploads", label: "Журнал загрузок" },
 ] as const;
 
