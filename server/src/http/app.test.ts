@@ -11,6 +11,7 @@ import {
   ProductWarehouseConflictError,
   ProductWarehouseForbiddenError,
   ProductWarehouseItemNotFoundError,
+  ProductWarehouseShortageError,
   type ProductWarehouseRepository,
 } from "../repositories/productWarehouseRepository.js";
 import type {
@@ -18285,7 +18286,7 @@ test("product warehouse: roles of the regulation gate output, reservations and w
     id: "item-1", productBrand: "ШСУ-35", normativeDocument: "ГОСТ 390-96", stockPieces: 100,
     reservedPieces: 0, pendingPieces: 0, availablePieces: 100, releaseDate: "2026-12-01", chamotte: "ШГР-35",
     mechanicalDamage: "Нет", hasMeltdowns: false, mechanicalStrength: "35", piecesPerPallet: 240,
-    palletWeight: "1.25", createdByDisplayName: "ОТК", createdAt: "2026-12-09T08:00:00.000Z",
+    palletWeight: "1.25", storageLocation: "", createdByDisplayName: "ОТК", createdAt: "2026-12-09T08:00:00.000Z",
     updatedByDisplayName: "ОТК", updatedAt: "2026-12-09T08:00:00.000Z",
   };
   const reservation: ProductWarehouseReservation = {
@@ -18313,6 +18314,7 @@ test("product warehouse: roles of the regulation gate output, reservations and w
   const calls: string[] = [];
   const audited: string[] = [];
   const sent: string[] = [];
+  const texts: string[] = [];
   const inside = (call: string) => {
     assert.equal(inTransaction, true, call);
     calls.push(call);
@@ -18333,6 +18335,11 @@ test("product warehouse: roles of the regulation gate output, reservations and w
       if (next.productBrand !== item.productBrand) throw new ProductWarehouseConflictError("Марку, норматив и дату выпуска нельзя менять.");
       inside(`update:${id}:${next.mechanicalDamage}`);
       return { before: item, after: { ...item, mechanicalDamage: next.mechanicalDamage } };
+    },
+    async moveItem({ id, storageLocation, actor }) {
+      if (id === "missing") throw new ProductWarehouseItemNotFoundError();
+      inside(`move:${id}:${storageLocation ?? ""}:${actor.userId}`);
+      return { before: item, after: { ...item, storageLocation: storageLocation ?? "" } };
     },
     async correctStock({ id, correction }) {
       if (correction.changePieces < -60) throw new ProductWarehouseConflictError("Остаток не может стать меньше забронированного: 40 шт.");
@@ -18360,6 +18367,9 @@ test("product warehouse: roles of the regulation gate output, reservations and w
       if (ids.includes("taken")) {
         throw new ProductWarehouseConflictError("ШСУ-35, выпуск 01.12.2026: Решение по этой заявке уже принято. Обновите список.");
       }
+      if (ids.includes("short")) {
+        throw new ProductWarehouseShortageError({ reservationId: "short", quantityPieces: 450, availablePieces: 380 });
+      }
       inside(`confirm:${ids.join(",")}:${actor.userId}`);
       return ids.map((id) => record({ id, status: "confirmed", decidedByDisplayName: "Кладовщик" }));
     },
@@ -18372,6 +18382,19 @@ test("product warehouse: roles of the regulation gate output, reservations and w
     async shipReservation({ id, shipment }) {
       inside(`ship:${id}:${shipment.quantityPieces}:${shipment.documentNumber}`);
       return { record: record({ status: "partially_shipped", shippedPieces: 10, remainingPieces: 30 }), movement };
+    },
+    async shipReservations({ shipment: { lines, documentNumber }, actor }) {
+      if (lines.some(({ quantityPieces }) => quantityPieces > 40)) {
+        throw new ProductWarehouseConflictError("ШСУ-35, выпуск 01.12.2026: Отгрузить можно не больше остатка брони: 40 шт.");
+      }
+      inside(`ship-client:${lines.map((line) => `${line.reservationId}=${line.quantityPieces}`).join(",")}:${documentNumber}:${actor.userId}`);
+      return lines.map(({ reservationId, quantityPieces }) => ({
+        record: record({
+          id: reservationId, shippedPieces: quantityPieces, remainingPieces: 40 - quantityPieces,
+          status: quantityPieces === 40 ? "closed" : "partially_shipped",
+        }),
+        movement: { ...movement, reservationId, changePieces: -quantityPieces },
+      }));
     },
   };
   const notificationSettings = {
@@ -18396,6 +18419,7 @@ test("product warehouse: roles of the regulation gate output, reservations and w
   const maxNotificationService = {
     async sendTextNotification(recipients: readonly string[], text: string) {
       if (recipients.length > 0) sent.push(`max:${recipients.join(",")}:${text.split("\n")[0]}`);
+      texts.push(text);
     },
     async sendDispatcherSubmissionNotification() {},
     async sendEquipmentReportNotification() {},
@@ -18450,6 +18474,11 @@ test("product warehouse: roles of the regulation gate output, reservations and w
   const output = { ...characteristics, stockPieces: "100" };
   const reservationRequest = { companyName: "ООО «Огнеупор»", isUrgent: true, lines: [{ itemId: "item-1", quantityPieces: "40" }] };
   const shipment = { quantityPieces: "10", documentNumber: "ТН-1", documentDate: "2026-12-09", comment: "" };
+  const clientShipment = {
+    lines: [{ reservationId: "reservation-2", quantityPieces: "40" }, { reservationId: "reservation-3", quantityPieces: "15" }],
+    documentNumber: "ТН-2",
+    documentDate: "2026-12-22",
+  };
   try {
     assert.equal((await send(undefined, "")).status, 401);
     assert.equal((await send("stranger", "")).status, 403);
@@ -18464,6 +18493,7 @@ test("product warehouse: roles of the regulation gate output, reservations and w
       ["/items", "POST", output],
       ["/items/item-1", "PATCH", characteristics],
       ["/items/item-1/corrections", "POST", { changePieces: "-1", comment: "бой" }],
+      ["/items/item-1/storage-location", "PATCH", { storageLocation: "Склад 1" }],
       ["/reservations", "POST", reservationRequest],
       ["/reservations/reservation-1/resubmit", "POST", { companyName: "ООО", quantityPieces: "1" }],
       ["/reservations/reservation-1/cancel", "POST", {}],
@@ -18471,6 +18501,7 @@ test("product warehouse: roles of the regulation gate output, reservations and w
       ["/reservations/confirmations", "POST", { reservationIds: ["reservation-1"] }],
       ["/reservations/reservation-1/cancellation", "POST", { decision: "confirm" }],
       ["/reservations/reservation-1/shipments", "POST", shipment],
+      ["/reservations/shipments", "POST", clientShipment],
     ] as const) {
       assert.equal((await send("viewer", path, method, body)).status, 403, `${method} ${path}`);
     }
@@ -18539,10 +18570,37 @@ test("product warehouse: roles of the regulation gate output, reservations and w
     assert.equal((await send("store", "/reservations/confirmations", "POST", { reservationIds: ["reservation-2", "reservation-3"] })).status, 200);
     assert.ok(calls.includes("confirm:reservation-2,reservation-3:store"));
     assert.deepEqual(sent.splice(0), ["max:701:Склад подтвердил брони: количество забронировано за клиентом."]);
+    // Not enough free stock: the answer names the request and the numbers for «Отклонить с комментарием».
+    const short = await send("store", "/reservations/confirmations", "POST", { reservationIds: ["reservation-2", "short"] });
+    assert.equal(short.status, 409);
+    assert.deepEqual(((await short.json()) as { error: { shortage?: unknown } }).error.shortage, {
+      reservationId: "short", quantityPieces: 450, availablePieces: 380,
+    });
     assert.equal((await send("store", "/reservations/reservation-1/shipments", "POST", { ...shipment, documentNumber: "" })).status, 400);
     assert.equal((await send("store", "/reservations/reservation-1/shipments", "POST", shipment)).status, 200);
     assert.ok(calls.includes("ship:reservation-1:10:ТН-1"));
     assert.deepEqual(sent.splice(0), ["max:701:Склад отгрузил часть брони, остаток брони сохраняется за клиентом."]);
+    // Shipment in the client card: one document for several reservations, one message to the author.
+    assert.equal((await send("sales", "/reservations/shipments", "POST", clientShipment)).status, 403);
+    assert.equal((await send("store", "/reservations/shipments", "GET")).status, 405);
+    assert.equal((await send("store", "/reservations/shipments", "POST", { ...clientShipment, documentNumber: " " })).status, 400);
+    const tooMuch = await send("store", "/reservations/shipments", "POST", {
+      ...clientShipment, lines: [{ reservationId: "reservation-2", quantityPieces: "41" }],
+    });
+    assert.equal(tooMuch.status, 409);
+    assert.equal("shortage" in ((await tooMuch.json()) as { error: object }).error, false);
+    assert.deepEqual(sent, []);
+    assert.equal((await send("store", "/reservations/shipments", "POST", clientShipment)).status, 200);
+    assert.ok(calls.includes("ship-client:reservation-2=40,reservation-3=15:ТН-2:store"));
+    assert.deepEqual(sent.splice(0), ["max:701:Склад отгрузил продукцию по броням клиента."]);
+    assert.match(texts.at(-1) ?? "", /отгружено 40 шт\., бронь закрыта\n.*отгружено 15 шт\., остаток брони 25 шт\./u);
+    // The warehouse sets where the item is stored; its other characteristics stay with OTK.
+    assert.equal((await send("otk", "/items/item-1/storage-location", "PATCH", { storageLocation: "Склад 1" })).status, 403);
+    assert.equal((await send("store", "/items/item-1", "PATCH", characteristics)).status, 403);
+    assert.equal((await send("store", "/items/item-1/storage-location", "PATCH", { storageLocation: "С".repeat(121) })).status, 400);
+    assert.equal((await send("store", "/items/missing/storage-location", "PATCH", { storageLocation: "Склад 1" })).status, 404);
+    assert.equal((await send("store", "/items/item-1/storage-location", "PATCH", { storageLocation: " Склад 1 " })).status, 200);
+    assert.ok(calls.includes("move:item-1:Склад 1:store"));
     assert.equal((await send("sales", "/reservations/reservation-1/cancel", "POST", { comment: "перенос" })).status, 200);
     assert.deepEqual(sent.splice(0), ["email:store@example.com:Запрошена отмена брони: ООО «Огнеупор»"]);
     assert.equal((await send("store", "/reservations/reservation-1/cancellation", "POST", {})).status, 400);
@@ -18565,6 +18623,9 @@ test("product warehouse: roles of the regulation gate output, reservations and w
       "product_warehouse.reservation_confirm:reservation-2",
       "product_warehouse.reservation_confirm:reservation-3",
       "product_warehouse.reservation_ship:reservation-1",
+      "product_warehouse.reservation_ship:reservation-2",
+      "product_warehouse.reservation_ship:reservation-3",
+      "product_warehouse.item_update:item-1",
       "product_warehouse.reservation_cancel_request:reservation-1",
       "product_warehouse.reservation_cancel_decline:reservation-1",
       "product_warehouse.reservation_cancel:reservation-1",
@@ -18602,7 +18663,7 @@ test("product warehouse: chamotte is kept only in the NMOU instance and stays em
     id: "item-1", productBrand: "ШСУ-35", normativeDocument: "", stockPieces: 100, reservedPieces: 0,
     pendingPieces: 0, availablePieces: 100, releaseDate: "2026-12-01", chamotte, mechanicalDamage: "Нет",
     hasMeltdowns: false, mechanicalStrength: null, piecesPerPallet: null, palletWeight: null,
-    createdByDisplayName: "ОТК", createdAt: "2026-12-09T08:00:00.000Z",
+    storageLocation: "", createdByDisplayName: "ОТК", createdAt: "2026-12-09T08:00:00.000Z",
     updatedByDisplayName: "ОТК", updatedAt: "2026-12-09T08:00:00.000Z",
   });
   const movement: ProductWarehouseMovement = {

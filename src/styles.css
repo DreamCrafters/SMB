@@ -10830,6 +10830,25 @@ p {
   vertical-align: middle;
 }
 
+/* Отгрузка в карточке клиента: количество — в строке брони, документ — под таблицей. */
+.product-warehouse-table td > .product-warehouse-quantity {
+  width: 100%;
+  min-width: 64px;
+  min-height: 32px;
+  padding: 4px 6px;
+}
+
+.product-warehouse-shipment-fields {
+  display: grid;
+  flex: 1 1 100%;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--density-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 .product-warehouse-row.is-selected > td {
   background: var(--emerald-soft);
 }

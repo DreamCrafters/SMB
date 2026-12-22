@@ -5535,6 +5535,13 @@ const migrations: Migration[] = [
           );`,
     ],
   },
+  {
+    // Задача 163: место хранения позиции оперативного склада; у прежних позиций оно пустое.
+    id: "112_product_warehouse_storage_location",
+    statements: [
+      "alter table product_warehouse_items add column if not exists storage_location varchar(120) null after pallet_weight",
+    ],
+  },
 ];
 
 function removePositionJsonValue(

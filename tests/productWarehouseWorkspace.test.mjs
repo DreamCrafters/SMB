@@ -35,13 +35,13 @@ test("everyone sees the stock with the fields of appendix A; the reserved number
       .map((cell) => cell.textContent);
     assert.deepEqual(headers, [
       "Марка", "Норматив (ГОСТ, ТУ)", "Остаток, шт.", "Забронировано, шт.", "На подтверждении, шт.", "Доступно, шт.",
-      "Дата выпуска", "Шамот в составе", "Механические повреждения", "Выплавки", "Механическая прочность, Н/мм²",
+      "Дата выпуска", "Место хранения", "Шамот в составе", "Механические повреждения", "Выплавки", "Механическая прочность, Н/мм²",
       "Количество на поддоне, шт.", "Вес на поддоне, т",
     ]);
     const firstRow = Array.from(container.querySelectorAll(".product-warehouse-table tbody tr")[0].children)
       .map((cell) => cell.textContent);
     assert.deepEqual(firstRow, [
-      "ШСУ-35", "ГОСТ 390-96", "100", "30", "20", "70", "01.12.2026", "ШГР-35", "Сколы", "Да", "35,5", "240", "1,25",
+      "ШСУ-35", "ГОСТ 390-96", "100", "30", "20", "70", "01.12.2026", "Склад 2, ряд 5", "ШГР-35", "Сколы", "Да", "35,5", "240", "1,25",
     ]);
     // A viewer has no output, reservation or warehouse actions.
     assert.equal(findButtonOrNull(container, "Внести выпуск"), null);
@@ -268,6 +268,232 @@ test("the warehouse ticks waiting requests of a client and confirms them with on
   }
 });
 
+const shortage = { reservationId: "reservation-2", quantityPieces: 20, availablePieces: 8 };
+const shortageAnswer = {
+  status: 409,
+  payload: { error: { code: "conflict", message: "ШСУ-35, выпуск 01.12.2026: Свободного остатка не хватает: доступно 8 шт. Отклоните заявку с комментарием.", shortage } },
+};
+
+test("a shortage warning offers «Отклонить с комментарием»: the comment is ready, the request is rejected and the list of clients is back", async () => {
+  const toasts = [];
+  const context = await mountWorkspace({
+    roles: ["warehouse"],
+    onToast: (title, message) => toasts.push(`${title}: ${message}`),
+    respond: ({ pathname }) => pathname.endsWith("/confirmations") ? shortageAnswer : undefined,
+  });
+  try {
+    const { React, container, body, requests } = context;
+    await waitFor(React, () => container.querySelector(".product-warehouse-notice") !== null);
+    await clickButton(React, container, "Показать");
+    await clickButton(React, container, "ЗАО Металл");
+    const dialog = body.querySelector(".product-warehouse-dialog");
+    assert.equal(findButtonOrNull(dialog, "Отклонить с комментарием"), null);
+    const checkbox = dialog.querySelector('tbody input[type="checkbox"]');
+    await toggle(React, checkbox);
+    await clickButton(React, dialog, "Подтвердить выбранные");
+    await waitFor(React, () => findButtonOrNull(dialog, "Отклонить с комментарием") !== null);
+    assert.match(dialog.querySelector('[role="alert"]').textContent, /не хватает: доступно 8 шт/u);
+    assert.match(dialog.textContent, /«Забронировано 20 шт\., доступно на складе 8 шт\., измените бронь»/u);
+    // The warning belongs to the ticked set: changing the ticks removes it with its button.
+    await toggle(React, checkbox);
+    assert.equal(findButtonOrNull(dialog, "Отклонить с комментарием"), null);
+    await toggle(React, checkbox);
+    await clickButton(React, dialog, "Подтвердить выбранные");
+    await waitFor(React, () => findButtonOrNull(dialog, "Отклонить с комментарием") !== null);
+
+    await clickButton(React, dialog, "Отклонить с комментарием");
+    await waitFor(React, () => requests.some((request) => request.pathname.endsWith("/decision")));
+    const decision = requests.find((request) => request.pathname.endsWith("/decision"));
+    assert.equal(decision.pathname, "/api/product-warehouse/reservations/reservation-2/decision");
+    assert.deepEqual(JSON.parse(decision.body), {
+      decision: "reject",
+      comment: "Забронировано 20 шт., доступно на складе 8 шт., измените бронь",
+    });
+    await waitFor(React, () => body.querySelector(".product-warehouse-dialog") === null);
+    assert.ok(findButtonOrNull(container, "ЗАО Металл"));
+    assert.deepEqual(toasts, ["Заявка отклонена: ЗАО Металл — ШСУ-35, 20 шт."]);
+  } finally {
+    await context.dispose();
+  }
+});
+
+test("after a shortage rejection the client's list stays while other requests of the client wait; the request card offers the same button", async () => {
+  const context = await mountWorkspace({
+    roles: ["warehouse"],
+    extraReservations: [buildReservation({
+      id: "reservation-4", itemId: "item-2", companyId: "company-2", companyName: "ЗАО Металл",
+      productBrand: "МКРП-45", normativeDocument: "", releaseDate: "2026-12-05", quantityPieces: 15,
+      remainingPieces: 15, status: "pending", requestedAt: "2026-12-09T08:20:00.000Z",
+    })],
+    respond: ({ pathname, body }) =>
+      pathname.endsWith("/decision") && JSON.parse(body).decision === "confirm" ? shortageAnswer : undefined,
+  });
+  try {
+    const { React, container, body, requests } = context;
+    await waitFor(React, () => container.querySelector(".product-warehouse-notice") !== null);
+    await clickButton(React, container, "Показать");
+    await clickButton(React, container, "ЗАО Металл");
+    await React.act(async () => {
+      body.querySelector(".product-warehouse-dialog tbody tr button")
+        .dispatchEvent(new globalThis.window.MouseEvent("click", { bubbles: true }));
+    });
+    const dialog = () => body.querySelector(".product-warehouse-dialog");
+    await clickButton(React, dialog(), "Подтвердить или отклонить");
+    await clickButton(React, dialog(), "Подтвердить");
+    await waitFor(React, () => findButtonOrNull(dialog(), "Отклонить с комментарием") !== null);
+    await clickButton(React, dialog(), "Отклонить с комментарием");
+    await waitFor(React, () => requests.filter((request) => request.pathname.endsWith("/decision")).length === 2);
+    await waitFor(React, () => dialog()?.getAttribute("aria-label") === "Клиент");
+    assert.match(dialog().textContent, /Забронированная продукция/u);
+  } finally {
+    await context.dispose();
+  }
+});
+
+test("a request rejected from the client card is no longer ticked or highlighted, the other ticks stay", async () => {
+  const other = buildReservation({
+    id: "reservation-4", itemId: "item-2", companyId: "company-2", companyName: "ЗАО Металл",
+    productBrand: "МКРП-45", normativeDocument: "", releaseDate: "2026-12-05", quantityPieces: 15,
+    remainingPieces: 15, status: "pending", requestedAt: "2026-12-09T08:20:00.000Z",
+  });
+  const context = await mountWorkspace({
+    roles: ["warehouse"],
+    extraReservations: [other],
+    respond: ({ pathname }) => {
+      if (pathname.endsWith("/confirmations")) return shortageAnswer;
+      if (!pathname.endsWith("/decision")) return undefined;
+      const state = buildState(["warehouse"], true, [other]);
+      return {
+        status: 200,
+        payload: {
+          ...state,
+          reservations: state.reservations.map((entry) =>
+            entry.id === "reservation-2" ? { ...entry, status: "rejected" } : entry),
+        },
+      };
+    },
+  });
+  try {
+    const { React, container, body } = context;
+    await waitFor(React, () => container.querySelector(".product-warehouse-notice") !== null);
+    await clickButton(React, container, "Показать");
+    await clickButton(React, container, "ЗАО Металл");
+    const dialog = body.querySelector(".product-warehouse-dialog");
+    for (const checkbox of dialog.querySelectorAll('tbody input[type="checkbox"]')) await toggle(React, checkbox);
+    assert.equal(dialog.querySelectorAll("tbody tr.is-selected").length, 2);
+    await clickButton(React, dialog, "Подтвердить выбранные");
+    await waitFor(React, () => findButtonOrNull(dialog, "Отклонить с комментарием") !== null);
+    await clickButton(React, dialog, "Отклонить с комментарием");
+    await waitFor(React, () => /Отмечено броней: 1\./u.test(dialog.textContent));
+    const highlighted = Array.from(dialog.querySelectorAll("tbody tr.is-selected"));
+    assert.equal(highlighted.length, 1);
+    assert.match(highlighted[0].textContent, /МКРП-45/u);
+  } finally {
+    await context.dispose();
+  }
+});
+
+test("the warehouse ships in the client card: actual quantities per reservation and one document", async () => {
+  const toasts = [];
+  const context = await mountWorkspace({
+    roles: ["warehouse"],
+    onToast: (title, message) => toasts.push(`${title}: ${message}`),
+    extraReservations: [buildReservation({
+      id: "reservation-6", itemId: "item-2", companyId: "company-1", companyName: "ООО «Огнеупор»",
+      productBrand: "МКРП-45", normativeDocument: "", releaseDate: "2026-12-05", quantityPieces: 15,
+      remainingPieces: 15, status: "confirmed", requestedAt: "2026-12-09T08:20:00.000Z",
+    })],
+  });
+  try {
+    const { React, container, body, dom, requests } = context;
+    await waitFor(React, () => container.querySelector(".product-warehouse-notice") !== null);
+    await clickButton(React, container, "Бронирование · 1 на подтверждении");
+    await clickButton(React, container, "ООО «Огнеупор»");
+    const dialog = body.querySelector(".product-warehouse-dialog");
+    const headers = Array.from(dialog.querySelectorAll("thead th")).map((cell) => cell.textContent);
+    assert.deepEqual(headers.slice(0, 2), ["Отгрузить, шт.", "Дата заявки"]);
+    const quantities = Array.from(dialog.querySelectorAll("tbody .product-warehouse-quantity"));
+    // Only confirmed and partially shipped reservations take a shipment; the rejected one has no field.
+    assert.deepEqual(quantities.map((input) => input.placeholder), ["до 15", "до 30"]);
+    const form = dialog.querySelector('form[aria-label="Отгрузка клиенту"]');
+    assert.equal(findButtonOrNull(form, "Внести отгрузку").disabled, true);
+    assert.equal(form.querySelector("input"), null);
+
+    setValue(React, dom.window, quantities[1], "31");
+    const [documentNumber, documentDate] = form.querySelectorAll("input");
+    assert.equal(documentDate.value, today());
+    await submit(React, dom.window, form);
+    assert.match(dialog.querySelector('[role="alert"]').textContent, /номер отгрузочного документа/u);
+    setValue(React, dom.window, documentNumber, "ТН-9");
+    await submit(React, dom.window, form);
+    assert.match(dialog.querySelector('[role="alert"]').textContent, /ШСУ-35, выпуск 01\.12\.2026: отгрузить можно не больше остатка брони — 30 шт/u);
+    setValue(React, dom.window, quantities[1], "20");
+    setValue(React, dom.window, quantities[0], "15");
+    assert.match(form.textContent, /К отгрузке: 2 брони, 35 шт\./u);
+    assert.equal(requests.some((request) => request.method === "POST"), false);
+    await submit(React, dom.window, form);
+    await waitFor(React, () => requests.some((request) => request.method === "POST"));
+    const shipment = requests.find((request) => request.method === "POST");
+    assert.equal(shipment.pathname, "/api/product-warehouse/reservations/shipments");
+    assert.deepEqual(JSON.parse(shipment.body), {
+      lines: [{ reservationId: "reservation-6", quantityPieces: "15" }, { reservationId: "reservation-1", quantityPieces: "20" }],
+      documentNumber: "ТН-9",
+      documentDate: today(),
+    });
+    // The card stays open with the new remainders; the entered quantities are cleared.
+    await waitFor(React, () => toasts.length > 0);
+    assert.deepEqual(toasts, ["Отгрузка внесена: ООО «Огнеупор»: 2 позиции, № ТН-9"]);
+    assert.ok(body.querySelector(".product-warehouse-dialog"));
+    assert.deepEqual(quantities.map((input) => input.value), ["", ""]);
+  } finally {
+    await context.dispose();
+  }
+});
+
+test("nobody but the warehouse gets the shipment fields of a client", async () => {
+  const context = await mountWorkspace({ roles: ["director"] });
+  try {
+    const { React, container, body } = context;
+    await waitFor(React, () => container.querySelector(".product-warehouse-table") !== null);
+    await clickButton(React, container, "Бронирование · 1 на подтверждении");
+    await clickButton(React, container, "ООО «Огнеупор»");
+    const dialog = body.querySelector(".product-warehouse-dialog");
+    assert.equal(dialog.querySelector(".product-warehouse-quantity"), null);
+    assert.equal(dialog.querySelector("form"), null);
+  } finally {
+    await context.dispose();
+  }
+});
+
+test("the warehouse sets the storage location from the item card; the stock is searched by it", async () => {
+  const context = await mountWorkspace({ roles: ["warehouse"] });
+  try {
+    const { React, container, body, dom, requests } = context;
+    await waitFor(React, () => container.querySelector(".product-warehouse-table tbody tr") !== null);
+    setValue(React, dom.window, container.querySelector('input[type="search"]'), "ряд 5");
+    assert.deepEqual(
+      Array.from(container.querySelectorAll(".product-warehouse-table tbody tr")).map((row) => row.children[0].textContent),
+      ["ШСУ-35"],
+    );
+    setValue(React, dom.window, container.querySelector('input[type="search"]'), "");
+    await clickButton(React, container, "МКРП-45");
+    const dialog = () => body.querySelector(".product-warehouse-dialog");
+    // The warehouse changes only the place: characteristics stay with OTK.
+    assert.equal(findButtonOrNull(dialog(), "Изменить характеристики"), null);
+    await clickButton(React, dialog(), "Указать место хранения");
+    const form = dialog().querySelector(".product-warehouse-form");
+    setValue(React, dom.window, form.querySelector("input"), "Навес 3");
+    await submit(React, dom.window, form);
+    await waitFor(React, () => requests.some((request) => request.method === "PATCH"));
+    const sent = requests.find((request) => request.method === "PATCH");
+    assert.equal(sent.pathname, "/api/product-warehouse/items/item-2/storage-location");
+    assert.deepEqual(JSON.parse(sent.body), { storageLocation: "Навес 3" });
+    await waitFor(React, () => dialog()?.getAttribute("aria-label") === "Позиция склада");
+  } finally {
+    await context.dispose();
+  }
+});
+
 test("OTK enters the output with its quantity and corrects the stock with a reason", async () => {
   const context = await mountWorkspace({ roles: ["output"] });
   try {
@@ -293,6 +519,12 @@ test("OTK enters the output with its quantity and corrects the stock with a reas
     setValue(React, dom.window, inputs[4], "42,5");
     setValue(React, dom.window, inputs[5], "200");
     setValue(React, dom.window, inputs[6], "1,1");
+    // Places already used by other items are suggested.
+    assert.deepEqual(
+      Array.from(form.querySelectorAll(`datalist[id="${inputs[7].getAttribute("list")}"] option`)).map((option) => option.value),
+      ["Склад 2, ряд 5"],
+    );
+    setValue(React, dom.window, inputs[7], "Навес 3");
     await submit(React, dom.window, form);
     await waitFor(React, () => requests.some((request) => request.pathname === "/api/product-warehouse/items"));
     const sent = requests.find((request) => request.pathname === "/api/product-warehouse/items");
@@ -308,6 +540,7 @@ test("OTK enters the output with its quantity and corrects the stock with a reas
       mechanicalStrength: "42,5",
       piecesPerPallet: "200",
       palletWeight: "1,1",
+      storageLocation: "Навес 3",
     });
     await waitFor(React, () => body.querySelector(".product-warehouse-dialog") === null);
 
@@ -342,11 +575,11 @@ test("an instance without chamotte shows no chamotte column, fact or form field 
     await waitFor(React, () => container.querySelector(".product-warehouse-table tbody tr") !== null);
     const headers = Array.from(container.querySelectorAll(".product-warehouse-table thead th")).map((cell) => cell.textContent);
     assert.equal(headers.includes("Шамот в составе"), false);
-    assert.equal(headers.length, 13 - 1);
+    assert.equal(headers.length, 14 - 1);
     const firstRow = Array.from(container.querySelectorAll(".product-warehouse-table tbody tr")[0].children)
       .map((cell) => cell.textContent);
     assert.deepEqual(firstRow, [
-      "ШСУ-35", "ГОСТ 390-96", "100", "30", "20", "70", "01.12.2026", "Сколы", "Да", "35,5", "240", "1,25",
+      "ШСУ-35", "ГОСТ 390-96", "100", "30", "20", "70", "01.12.2026", "Склад 2, ряд 5", "Сколы", "Да", "35,5", "240", "1,25",
     ]);
     assert.equal(container.querySelectorAll(".product-warehouse-table tfoot td, .product-warehouse-table tfoot th").length, headers.length);
 
@@ -404,7 +637,7 @@ function buildState(roles, chamotteEnabled = true, extraReservations = []) {
       buildItem({ id: "item-1", ...(chamotteEnabled ? {} : { chamotte: null }) }),
       buildItem({
         id: "item-2", productBrand: "МКРП-45", normativeDocument: "", stockPieces: 40, reservedPieces: 0,
-        pendingPieces: 0, availablePieces: 40, releaseDate: "2026-12-05", ...(chamotteEnabled ? {} : { chamotte: null }),
+        pendingPieces: 0, availablePieces: 40, releaseDate: "2026-12-05", storageLocation: "", ...(chamotteEnabled ? {} : { chamotte: null }),
       }),
     ],
     reservations: [
@@ -448,6 +681,7 @@ function buildItem(patch) {
     productBrand: "ШСУ-35", normativeDocument: "ГОСТ 390-96", stockPieces: 100, reservedPieces: 30,
     pendingPieces: 20, availablePieces: 70, releaseDate: "2026-12-01", chamotte: "ШГР-35", mechanicalDamage: "Сколы",
     hasMeltdowns: true, mechanicalStrength: "35.5", piecesPerPallet: 240, palletWeight: "1.25",
+    storageLocation: "Склад 2, ряд 5",
     createdByDisplayName: "ОТК", createdAt: "2026-12-09T07:00:00.000Z",
     updatedByDisplayName: "ОТК", updatedAt: "2026-12-09T08:00:00.000Z",
     ...patch,
@@ -486,7 +720,7 @@ async function toggle(React, checkbox) {
   });
 }
 
-async function mountWorkspace({ roles, chamotteEnabled = true, onToast = () => {}, extraReservations = [] }) {
+async function mountWorkspace({ roles, chamotteEnabled = true, onToast = () => {}, extraReservations = [], respond = () => undefined }) {
   const dom = new JSDOM(
     '<!doctype html><html><body><div id="root"></div></body></html>',
     { url: "http://127.0.0.1:5173/" },
@@ -499,7 +733,10 @@ async function mountWorkspace({ roles, chamotteEnabled = true, onToast = () => {
   const requests = [];
   globalThis.fetch = async (input, init = {}) => {
     const url = new URL(String(input), "http://127.0.0.1:5173/");
-    requests.push({ pathname: url.pathname, method: init.method ?? "GET", body: init.body });
+    const request = { pathname: url.pathname, method: init.method ?? "GET", body: init.body };
+    requests.push(request);
+    const answer = respond(request);
+    if (answer !== undefined) return jsonResponse(answer.payload, answer.status);
     if (url.pathname.startsWith("/api/product-warehouse")) return jsonResponse(buildState(roles, chamotteEnabled, extraReservations));
     return jsonResponse({});
   };

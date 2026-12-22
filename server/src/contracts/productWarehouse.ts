@@ -129,6 +129,7 @@ export const productWarehouseLimits = {
   brandMaxLength: 120,
   normativeMaxLength: 255,
   companyMaxLength: 255,
+  storageLocationMaxLength: 120,
   commentMaxLength: 1000,
   requestNumberMaxLength: 100,
   documentNumberMaxLength: 100,
@@ -141,6 +142,8 @@ export const productWarehouseLimits = {
   maxReservationLines: 50,
   /** Сколько броней склад подтверждает одним нажатием «Подтвердить выбранные». */
   maxConfirmations: 200,
+  /** Сколько броней клиента склад отгружает по одному отгрузочному документу. */
+  maxShipmentLines: 200,
   minDate: "2000-01-01",
   maxDate: "2100-12-31",
 } as const;
@@ -167,6 +170,8 @@ export type ProductWarehouseItem = {
   piecesPerPallet: number | null;
   /** Тонны; десятичная строка с точкой, без лишних нулей. */
   palletWeight: string | null;
+  /** Место хранения (задача 163); пустая строка, если не указано. */
+  storageLocation: string;
   createdByDisplayName: string;
   createdAt: string;
   updatedByDisplayName: string;
@@ -314,6 +319,7 @@ export type ProductWarehouseItemSubmission = {
   mechanicalStrength: string;
   piecesPerPallet: string;
   palletWeight: string;
+  storageLocation: string;
 };
 
 export type ValidatedProductWarehouseItem = {
@@ -326,6 +332,7 @@ export type ValidatedProductWarehouseItem = {
   mechanicalStrength: string | null;
   piecesPerPallet: number | null;
   palletWeight: string | null;
+  storageLocation: string | null;
 };
 
 /** Заявка менеджера (приложение Б): одна строка остатков — одна бронь. */
@@ -367,6 +374,17 @@ export type ValidatedProductWarehouseDecision = {
   comment: string | null;
 };
 
+/**
+ * Подтверждению не хватило свободного остатка (доработка задачи 161): сервер
+ * называет заявку и числа, а склад тут же отклоняет её с готовым комментарием.
+ */
+export type ProductWarehouseShortage = {
+  reservationId: string;
+  quantityPieces: number;
+  /** Свободно под эту заявку; в пачке — после отмеченных вместе с ней более ранних заявок. */
+  availablePieces: number;
+};
+
 export type ProductWarehouseShipmentSubmission = {
   quantityPieces: string;
   documentNumber: string;
@@ -379,6 +397,19 @@ export type ValidatedProductWarehouseShipment = {
   documentNumber: string;
   documentDate: string;
   comment: string | null;
+};
+
+/** Отгрузка клиенту: несколько его броней по одному отгрузочному документу. */
+export type ProductWarehouseClientShipmentSubmission = {
+  lines: { reservationId: string; quantityPieces: string }[];
+  documentNumber: string;
+  documentDate: string;
+};
+
+export type ValidatedProductWarehouseClientShipment = {
+  lines: { reservationId: string; quantityPieces: number }[];
+  documentNumber: string;
+  documentDate: string;
 };
 
 export type ProductWarehouseCorrectionSubmission = {
@@ -415,6 +446,7 @@ const itemFields = [
   "mechanicalStrength",
   "piecesPerPallet",
   "palletWeight",
+  "storageLocation",
 ] as const satisfies readonly (keyof ProductWarehouseItemSubmission)[];
 
 /**
@@ -526,6 +558,8 @@ export function validateProductWarehouseItemSubmission(
     errors.push("Вес на поддоне — число тонн больше нуля, не больше трёх знаков после запятой.");
   }
 
+  const storageLocation = readStorageLocation(input.storageLocation, errors);
+
   if (
     errors.length > 0 ||
     normativeDocument === undefined ||
@@ -535,7 +569,8 @@ export function validateProductWarehouseItemSubmission(
     typeof input.hasMeltdowns !== "boolean" ||
     mechanicalStrength === undefined ||
     piecesPerPallet === undefined ||
-    palletWeight === undefined
+    palletWeight === undefined ||
+    storageLocation === undefined
   ) {
     return { ok: false, errors };
   }
@@ -553,8 +588,33 @@ export function validateProductWarehouseItemSubmission(
       mechanicalStrength,
       piecesPerPallet,
       palletWeight,
+      storageLocation,
     },
   };
+}
+
+/** Склад меняет только место хранения: характеристики партии ведёт ОТК. */
+export function validateProductWarehouseStorageLocation(
+  input: unknown,
+): Validation<{ storageLocation: string | null }> {
+  if (!isRecord(input)) return { ok: false, errors: ["Укажите место хранения."] };
+  const errors: string[] = [];
+  if (Object.keys(input).some((key) => key !== "storageLocation")) errors.push("Запрос содержит неизвестные поля.");
+  const storageLocation = readStorageLocation(input.storageLocation, errors);
+  if (errors.length > 0 || storageLocation === undefined) return { ok: false, errors };
+  return { ok: true, value: { storageLocation } };
+}
+
+function readStorageLocation(value: unknown, errors: string[]) {
+  const storageLocation = readOptionalText(value);
+  if (
+    storageLocation === undefined ||
+    (storageLocation ?? "").length > productWarehouseLimits.storageLocationMaxLength
+  ) {
+    errors.push(`Место хранения — не длиннее ${productWarehouseLimits.storageLocationMaxLength} символов.`);
+    return undefined;
+  }
+  return storageLocation;
 }
 
 const reservationDetailFields = [
@@ -737,6 +797,27 @@ export function validateProductWarehouseConfirmation(
   return { ok: true, value: { reservationIds } };
 }
 
+/** Комментарий склада при отклонении из-за нехватки остатка: текст задан задачей 161. */
+export function buildProductWarehouseShortageComment(
+  { quantityPieces, availablePieces }: Pick<ProductWarehouseShortage, "quantityPieces" | "availablePieces">,
+) {
+  return `Забронировано ${quantityPieces.toLocaleString("ru-RU")} шт., доступно на складе ${availablePieces.toLocaleString("ru-RU")} шт., измените бронь`;
+}
+
+/** Нехватка остатка из ответа сервера на подтверждение; `undefined` — отказ по другой причине. */
+export function readProductWarehouseShortage(value: unknown): ProductWarehouseShortage | undefined {
+  return isRecord(value) &&
+      typeof value.reservationId === "string" &&
+      isCount(value.quantityPieces) &&
+      isCount(value.availablePieces)
+    ? {
+        reservationId: value.reservationId,
+        quantityPieces: value.quantityPieces,
+        availablePieces: value.availablePieces,
+      }
+    : undefined;
+}
+
 /** Отзыв заявки или запрос отмены брони: комментарий по желанию. */
 export function validateProductWarehouseCancellation(
   input: unknown,
@@ -769,16 +850,7 @@ export function validateProductWarehouseShipment(
   ) {
     errors.push("Укажите отгруженное количество целым числом штук больше нуля.");
   }
-  const documentNumber = typeof input.documentNumber === "string"
-    ? normalizeProductWarehouseText(input.documentNumber)
-    : "";
-  if (documentNumber.length === 0) {
-    errors.push("Укажите номер отгрузочного документа.");
-  } else if (documentNumber.length > productWarehouseLimits.documentNumberMaxLength) {
-    errors.push(`Номер отгрузочного документа — не длиннее ${productWarehouseLimits.documentNumberMaxLength} символов.`);
-  }
-  const documentDate = typeof input.documentDate === "string" ? readDate(input.documentDate) : undefined;
-  if (documentDate === undefined) errors.push("Укажите дату отгрузочного документа.");
+  const { documentNumber, documentDate } = readShippingDocument(input, errors);
   const comment = readComment(input.comment, errors);
   if (
     errors.length > 0 ||
@@ -790,6 +862,72 @@ export function validateProductWarehouseShipment(
     return { ok: false, errors };
   }
   return { ok: true, value: { quantityPieces, documentNumber, documentDate, comment } };
+}
+
+/**
+ * Отгрузка в карточке клиента (доработка задачи 161): склад вписывает фактически
+ * отгруженное напротив каждой брони, документ — один на все строки.
+ */
+export function validateProductWarehouseClientShipment(
+  input: unknown,
+): Validation<ValidatedProductWarehouseClientShipment> {
+  if (!isRecord(input)) return { ok: false, errors: ["Заполните отгрузку."] };
+  const errors: string[] = [];
+  if (Object.keys(input).some((key) => !["lines", "documentNumber", "documentDate"].includes(key))) {
+    errors.push("Запрос содержит неизвестные поля.");
+  }
+  const lines: { reservationId: string; quantityPieces: number }[] = [];
+  if (!Array.isArray(input.lines) || input.lines.length === 0) {
+    errors.push("Впишите отгруженное количество.");
+  } else if (input.lines.length > productWarehouseLimits.maxShipmentLines) {
+    errors.push(`По одному документу — не больше ${productWarehouseLimits.maxShipmentLines} броней.`);
+  } else {
+    let hasInvalidQuantity = false;
+    for (const line of input.lines) {
+      const reservationId = isRecord(line) && typeof line.reservationId === "string" ? line.reservationId.trim() : "";
+      if (
+        !isRecord(line) ||
+        Object.keys(line).some((key) => key !== "reservationId" && key !== "quantityPieces") ||
+        reservationId.length === 0
+      ) {
+        errors.push("Проверьте строки отгрузки.");
+        break;
+      }
+      const quantityPieces = readWholeNumber(line.quantityPieces);
+      if (
+        quantityPieces === undefined ||
+        quantityPieces === null ||
+        quantityPieces < 1 ||
+        quantityPieces > productWarehouseLimits.maxPieces
+      ) {
+        hasInvalidQuantity = true;
+        continue;
+      }
+      lines.push({ reservationId, quantityPieces });
+    }
+    if (hasInvalidQuantity) errors.push("Укажите отгруженное количество целым числом штук больше нуля.");
+    if (new Set(lines.map(({ reservationId }) => reservationId)).size !== lines.length) {
+      errors.push("Каждая бронь — в отгрузке один раз.");
+    }
+  }
+  const { documentNumber, documentDate } = readShippingDocument(input, errors);
+  if (errors.length > 0 || documentDate === undefined) return { ok: false, errors };
+  return { ok: true, value: { lines, documentNumber, documentDate } };
+}
+
+/** Номер и дата отгрузочного документа обязательны для любой отгрузки. */
+function readShippingDocument(input: Record<string, unknown>, errors: string[]) {
+  const documentNumber = typeof input.documentNumber === "string"
+    ? normalizeProductWarehouseText(input.documentNumber)
+    : "";
+  if (documentNumber.length === 0) {
+    errors.push("Укажите номер отгрузочного документа.");
+  } else if (documentNumber.length > productWarehouseLimits.documentNumberMaxLength) {
+    errors.push(`Номер отгрузочного документа — не длиннее ${productWarehouseLimits.documentNumberMaxLength} символов.`);
+  }
+  const documentDate = typeof input.documentDate === "string" ? readDate(input.documentDate) : undefined;
+  if (documentDate === undefined) errors.push("Укажите дату отгрузочного документа.");
+  return { documentNumber, documentDate };
 }
 
 export function validateProductWarehouseCorrection(
@@ -956,6 +1094,7 @@ function isItem(value: unknown): value is ProductWarehouseItem {
     isNullableString(value.mechanicalStrength) &&
     (value.piecesPerPallet === null || isCount(value.piecesPerPallet)) &&
     isNullableString(value.palletWeight) &&
+    typeof value.storageLocation === "string" &&
     typeof value.createdByDisplayName === "string" &&
     typeof value.createdAt === "string" &&
     typeof value.updatedByDisplayName === "string" &&

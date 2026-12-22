@@ -5,6 +5,7 @@ import { TableCell, TableHeader } from "./TableCell";
 import { LoadingIndicator } from "./LoadingIndicator";
 import { ProductBrandPicker, ProductionBrandSourceNote } from "./ProductBrandPicker";
 import {
+  buildProductWarehouseShortageComment,
   canCorrectProductWarehouseStock,
   canReserveProductWarehouse,
   isHoldingProductWarehouseReservation,
@@ -16,12 +17,15 @@ import {
   productWarehouseMovementKindLabels,
   productWarehouseMovementKinds,
   productWarehouseReservationStatusLabels,
+  validateProductWarehouseClientShipment,
   validateProductWarehouseCorrection,
   validateProductWarehouseDecision,
   validateProductWarehouseItemSubmission,
   validateProductWarehouseReservationRequest,
   validateProductWarehouseResubmission,
   validateProductWarehouseShipment,
+  validateProductWarehouseStorageLocation,
+  type ProductWarehouseClientShipmentSubmission,
   type ProductWarehouseCompany,
   type ProductWarehouseItem,
   type ProductWarehouseItemSubmission,
@@ -33,6 +37,7 @@ import {
   type ProductWarehouseResubmission,
   type ProductWarehouseRole,
   type ProductWarehouseShipmentSubmission,
+  type ProductWarehouseShortage,
 } from "./contracts/productWarehouse";
 import {
   cancelProductWarehouseReservation,
@@ -42,8 +47,10 @@ import {
   createProductWarehouseItem,
   createProductWarehouseReservations,
   decideProductWarehouseReservation,
+  moveProductWarehouseItem,
   requestProductWarehouse,
   resubmitProductWarehouseReservation,
+  shipProductWarehouseClient,
   shipProductWarehouseReservation,
   updateProductWarehouseItem,
   type ProductWarehouseResult,
@@ -80,6 +87,7 @@ type DialogView =
   | { kind: "item"; itemId: string }
   | { kind: "itemForm"; itemId?: string }
   | { kind: "correction"; itemId: string }
+  | { kind: "storageLocation"; itemId: string }
   | { kind: "request" }
   | { kind: "client"; companyId: string }
   | { kind: "reservation"; reservationId: string }
@@ -89,6 +97,7 @@ const dialogLabels: Record<DialogView["kind"], string> = {
   item: "Позиция склада",
   itemForm: "Позиция склада: заполнение",
   correction: "Корректировка остатка",
+  storageLocation: "Место хранения",
   request: "Заявка на бронирование",
   client: "Клиент",
   reservation: "Бронь",
@@ -106,7 +115,11 @@ type ItemDraft = {
   mechanicalStrength: string;
   piecesPerPallet: string;
   palletWeight: string;
+  storageLocation: string;
 };
+
+/** Ошибка окна; нехватка остатка сразу даёт кнопку «Отклонить с комментарием». */
+type DialogProblem = { message: string; shortage?: ProductWarehouseShortage };
 
 type RequestDetailsDraft = {
   companyName: string;
@@ -138,7 +151,7 @@ export function ProductWarehouseWorkspace({ onShowToast }: { onShowToast: ShowTo
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [view, setView] = useState<WorkspaceView>("stock");
   const [dialogStack, setDialogStack] = useState<DialogView[]>([]);
-  const [dialogMessage, setDialogMessage] = useState("");
+  const [dialogProblem, setDialogProblem] = useState<DialogProblem>({ message: "" });
   const [isSaving, setIsSaving] = useState(false);
   const [itemQuery, setItemQuery] = useState("");
   const [onlyAvailable, setOnlyAvailable] = useState(false);
@@ -174,7 +187,7 @@ export function ProductWarehouseWorkspace({ onShowToast }: { onShowToast: ShowTo
     return (data?.items ?? []).filter((item) =>
       (showEmpty || item.stockPieces > 0 || item.pendingPieces > 0) &&
       (!onlyAvailable || item.availablePieces > 0) &&
-      (query === "" || normalizeQuery(`${item.productBrand} ${item.normativeDocument}`).includes(query)));
+      (query === "" || normalizeQuery(`${item.productBrand} ${item.normativeDocument} ${item.storageLocation}`).includes(query)));
   }, [data, itemQuery, onlyAvailable, showEmpty]);
 
   const clients = useMemo(
@@ -199,6 +212,10 @@ export function ProductWarehouseWorkspace({ onShowToast }: { onShowToast: ShowTo
   const ownRejected = reservations.filter(({ status, isOwn }) => status === "rejected" && isOwn);
   const selectedLines = (data?.items ?? []).flatMap((item) =>
     selection[item.id] === undefined ? [] : [{ item, quantity: selection[item.id] ?? "" }]);
+
+  function setDialogMessage(message: string) {
+    setDialogProblem({ message });
+  }
 
   function openDialog(next: DialogView) {
     setDialogMessage("");
@@ -237,7 +254,10 @@ export function ProductWarehouseWorkspace({ onShowToast }: { onShowToast: ShowTo
     const result = await change();
     setIsSaving(false);
     if (result.status === "error") {
-      setDialogMessage(readShortUserMessage(result.message, "Не удалось сохранить изменение."));
+      setDialogProblem({
+        message: readShortUserMessage(result.message, "Не удалось сохранить изменение."),
+        shortage: result.shortage,
+      });
       if (result.httpStatus !== 400) void reload();
       return false;
     }
@@ -245,6 +265,30 @@ export function ProductWarehouseWorkspace({ onShowToast }: { onShowToast: ShowTo
     if (success.nextStack !== undefined) setDialogStack(success.nextStack);
     onShowToast(success.title, success.message, "success");
     return true;
+  }
+
+  /**
+   * «Отклонить с комментарием» под предупреждением о нехватке остатка: комментарий
+   * составляет система. После отклонения склад возвращается к списку броней клиента,
+   * а если решать по нему больше нечего — к списку клиентов.
+   */
+  function rejectShortage(reservation: ProductWarehouseReservation, shortage: ProductWarehouseShortage) {
+    const hasMore = reservations.some((entry) => entry.id !== reservation.id &&
+      entry.companyId === reservation.companyId && canConfirmProductWarehouseReservation(entry));
+    return runChange(
+      () => decideProductWarehouseReservation(reservation.id, {
+        decision: "reject",
+        comment: buildProductWarehouseShortageComment(shortage),
+      }),
+      {
+        title: "Заявка отклонена",
+        message: describeReservation(reservation),
+        nextStack: (stack) => {
+          const rest = stack.at(-1)?.kind === "reservation" ? stack.slice(0, -1) : stack;
+          return rest.at(-1)?.kind === "client" && !hasMore ? rest.slice(0, -1) : rest;
+        },
+      },
+    );
   }
 
   function toggleSelection(item: ProductWarehouseItem, checked: boolean) {
@@ -293,6 +337,11 @@ export function ProductWarehouseWorkspace({ onShowToast }: { onShowToast: ShowTo
 
   const currentDialog = dialogStack.at(-1);
   const attentionCount = pendingRequests.length + cancelRequests.length;
+  const { shortage } = dialogProblem;
+  // Somebody else may have decided on the request meanwhile: then there is nothing left to reject.
+  const shortReservation = shortage === undefined
+    ? undefined
+    : reservations.find((entry) => entry.id === shortage.reservationId && canConfirmProductWarehouseReservation(entry));
 
   return (
     <main className="workspace laboratory-workspace product-warehouse">
@@ -365,7 +414,7 @@ export function ProductWarehouseWorkspace({ onShowToast }: { onShowToast: ShowTo
                 <span>Поиск</span>
                 <input
                   type="search"
-                  placeholder="Марка или норматив"
+                  placeholder="Марка, норматив или место"
                   value={itemQuery}
                   onChange={(event) => setItemQuery(event.currentTarget.value)}
                 />
@@ -532,7 +581,22 @@ export function ProductWarehouseWorkspace({ onShowToast }: { onShowToast: ShowTo
           ariaLabel={dialogLabels[currentDialog.kind]}
           canGoBack={dialogStack.length > 1}
           isSaving={isSaving}
-          message={dialogMessage}
+          message={dialogProblem.message}
+          messageAction={shortage === undefined || shortReservation === undefined ? undefined : (
+            <div className="product-warehouse-selection" role="group" aria-label="Отклонение из-за нехватки остатка">
+              <p>{`Менеджер получит комментарий: «${buildProductWarehouseShortageComment(shortage)}».`}</p>
+              <div className="admin-db-actions">
+                <button
+                  className="secondary-button secondary-button-danger"
+                  disabled={isSaving}
+                  type="button"
+                  onClick={() => { void rejectShortage(shortReservation, shortage); }}
+                >
+                  Отклонить с комментарием
+                </button>
+              </div>
+            </div>
+          )}
           onBack={goBack}
           onClose={closeDialog}
         >
@@ -542,6 +606,7 @@ export function ProductWarehouseWorkspace({ onShowToast }: { onShowToast: ShowTo
               itemId={currentDialog.itemId}
               onCorrect={(itemId) => openDialog({ kind: "correction", itemId })}
               onEdit={(itemId) => openDialog({ kind: "itemForm", itemId })}
+              onMove={(itemId) => openDialog({ kind: "storageLocation", itemId })}
               onOpenReservation={(reservationId) => openDialog({ kind: "reservation", reservationId })}
             />
           ) : null}
@@ -584,6 +649,23 @@ export function ProductWarehouseWorkspace({ onShowToast }: { onShowToast: ShowTo
               )}
             />
           ) : null}
+          {currentDialog.kind === "storageLocation" ? (
+            <StorageLocationForm
+              isSaving={isSaving}
+              item={data.items.find((item) => item.id === currentDialog.itemId)}
+              items={data.items}
+              onCancel={dialogStack.length > 1 ? goBack : closeDialog}
+              onInvalid={setDialogMessage}
+              onSubmit={(item, storageLocation) => runChange(
+                () => moveProductWarehouseItem(item.id, storageLocation),
+                {
+                  title: "Место хранения сохранено",
+                  message: `${describeItem(item)}: ${storageLocation.trim() || "не указано"}`,
+                  nextStack: (stack) => stack.slice(0, -1),
+                },
+              )}
+            />
+          ) : null}
           {currentDialog.kind === "request" ? (
             <RequestForm
               companies={data.companies}
@@ -607,7 +689,7 @@ export function ProductWarehouseWorkspace({ onShowToast }: { onShowToast: ShowTo
           ) : null}
           {currentDialog.kind === "client" ? (
             <ClientCard
-              canConfirm={data.roles.includes("warehouse")}
+              isWarehouse={data.roles.includes("warehouse")}
               company={data.companies.find((company) => company.id === currentDialog.companyId)}
               isSaving={isSaving}
               reservations={data.reservations.filter((reservation) => reservation.companyId === currentDialog.companyId)}
@@ -620,7 +702,16 @@ export function ProductWarehouseWorkspace({ onShowToast }: { onShowToast: ShowTo
                   nextStack: (stack) => stack.slice(0, -1),
                 },
               )}
+              onEditSelection={() => setDialogMessage("")}
+              onInvalid={setDialogMessage}
               onOpenReservation={(reservationId) => openDialog({ kind: "reservation", reservationId })}
+              onShip={(company, shipment) => runChange(
+                () => shipProductWarehouseClient(shipment),
+                {
+                  title: "Отгрузка внесена",
+                  message: `${company.name}: ${formatCount(shipment.lines.length, ["позиция", "позиции", "позиций"])}, № ${shipment.documentNumber.trim()}`,
+                },
+              )}
             />
           ) : null}
           {currentDialog.kind === "reservation" ? (
@@ -743,7 +834,7 @@ function ProductWarehouseItemsTable({
         tableId="productWarehouse.items"
         columns={[
           ...(canSelect ? ["select" as const] : []),
-          "brand", "normative", "stock", "reserved", "pending", "available", "releaseDate",
+          "brand", "normative", "stock", "reserved", "pending", "available", "releaseDate", "storageLocation",
           ...(chamotteEnabled ? ["chamotte" as const] : []),
           "damage", "meltdowns", "strength", "palletPieces", "palletWeight",
         ]}
@@ -759,6 +850,7 @@ function ProductWarehouseItemsTable({
             <TableHeader>На подтверждении, шт.</TableHeader>
             <TableHeader>Доступно, шт.</TableHeader>
             <TableHeader>Дата выпуска</TableHeader>
+            <TableHeader>Место хранения</TableHeader>
             {chamotteEnabled ? <TableHeader>Шамот в составе</TableHeader> : null}
             <TableHeader>Механические повреждения</TableHeader>
             <TableHeader>Выплавки</TableHeader>
@@ -822,6 +914,7 @@ function ProductWarehouseItemsTable({
                   {formatPieces(item.availablePieces)}
                 </TableCell>
                 <TableCell>{formatDate(item.releaseDate)}</TableCell>
+                <TableCell>{item.storageLocation || "—"}</TableCell>
                 {chamotteEnabled ? <TableCell>{item.chamotte ?? "—"}</TableCell> : null}
                 <TableCell>{item.mechanicalDamage}</TableCell>
                 <TableCell>{item.hasMeltdowns ? "Да" : "Нет"}</TableCell>
@@ -843,6 +936,7 @@ function ProductWarehouseItemsTable({
             <TableCell className="product-warehouse-number">{formatPieces(totals.reserved)}</TableCell>
             <TableCell className="product-warehouse-number">{formatPieces(totals.pending)}</TableCell>
             <TableCell className="product-warehouse-number">{formatPieces(totals.available)}</TableCell>
+            <TableCell />
             <TableCell />
             {chamotteEnabled ? <TableCell /> : null}
             <TableCell />
@@ -930,6 +1024,7 @@ function ProductWarehouseReservationsTable({
   emptyText,
   columns,
   confirmation,
+  shipment,
   onOpen,
 }: {
   reservations: ProductWarehouseReservation[];
@@ -942,18 +1037,26 @@ function ProductWarehouseReservationsTable({
     disabled: boolean;
     onToggle: (reservationId: string, checked: boolean) => void;
   };
+  /** Поля склада «Отгрузить, шт.»: фактически отгруженное по подтверждённым броням. */
+  shipment?: {
+    quantities: Readonly<Record<string, string>>;
+    disabled: boolean;
+    onQuantity: (reservationId: string, quantity: string) => void;
+  };
   onOpen: (reservationId: string) => void;
 }) {
   if (reservations.length === 0) return <p className="laboratory-empty-note">{emptyText}</p>;
   const showCompany = columns === "item";
   const showItem = columns === "client";
   const showSelect = confirmation !== undefined;
+  const showShip = shipment !== undefined;
   return (
     <div className="table-scroll laboratory-table-scroll history-table-scroll product-warehouse-table-scroll">
       <ManagedTable
         tableId="productWarehouse.reservations"
         columns={[
           ...(showSelect ? ["select" as const] : []),
+          ...(showShip ? ["ship" as const] : []),
           "requestedAt",
           ...(showCompany ? ["company" as const] : []),
           ...(showItem ? ["brand" as const, "releaseDate" as const] : []),
@@ -964,6 +1067,7 @@ function ProductWarehouseReservationsTable({
         <thead>
           <tr>
             {showSelect ? <TableHeader>Подтвердить</TableHeader> : null}
+            {showShip ? <TableHeader>Отгрузить, шт.</TableHeader> : null}
             <TableHeader>Дата заявки</TableHeader>
             {showCompany ? <TableHeader>Клиент</TableHeader> : null}
             {showItem ? <TableHeader>Марка</TableHeader> : null}
@@ -980,7 +1084,9 @@ function ProductWarehouseReservationsTable({
         </thead>
         <tbody>
           {reservations.map((reservation) => {
-            const isSelected = confirmation?.selected.has(reservation.id) === true;
+            const shipQuantity = shipment?.quantities[reservation.id] ?? "";
+            const isSelected = confirmation?.selected.has(reservation.id) === true && canConfirmProductWarehouseReservation(reservation) ||
+              shipQuantity.trim() !== "" && isHoldingProductWarehouseReservation(reservation.status);
             return (
               <tr
                 className={`product-warehouse-row${isSelected ? " is-selected" : ""}`}
@@ -992,13 +1098,28 @@ function ProductWarehouseReservationsTable({
                     {canConfirmProductWarehouseReservation(reservation) ? (
                       <input
                         aria-label={`Подтвердить бронь: ${reservation.productBrand}, выпуск ${formatDate(reservation.releaseDate)}, ${formatPieces(reservation.quantityPieces)} шт.`}
-                        checked={isSelected}
+                        checked={confirmation.selected.has(reservation.id)}
                         disabled={confirmation.disabled}
                         type="checkbox"
                         onChange={(event) => {
                           const checked = event.currentTarget.checked;
                           confirmation.onToggle(reservation.id, checked);
                         }}
+                      />
+                    ) : null}
+                  </TableCell>
+                ) : null}
+                {showShip ? (
+                  <TableCell>
+                    {isHoldingProductWarehouseReservation(reservation.status) ? (
+                      <input
+                        aria-label={`Отгрузить по брони: ${reservation.productBrand}, выпуск ${formatDate(reservation.releaseDate)}, до ${formatPieces(reservation.remainingPieces)} шт.`}
+                        className="product-warehouse-quantity"
+                        disabled={shipment.disabled}
+                        inputMode="numeric"
+                        placeholder={`до ${formatPieces(reservation.remainingPieces)}`}
+                        value={shipQuantity}
+                        onChange={(event) => shipment.onQuantity(reservation.id, event.currentTarget.value)}
                       />
                     ) : null}
                   </TableCell>
@@ -1106,6 +1227,7 @@ function ProductWarehouseDialog({
   canGoBack,
   isSaving,
   message,
+  messageAction,
   onBack,
   onClose,
   children,
@@ -1114,6 +1236,8 @@ function ProductWarehouseDialog({
   canGoBack: boolean;
   isSaving: boolean;
   message: string;
+  /** Действие, которое снимает показанную ошибку. */
+  messageAction?: ReactNode;
   onBack: () => void;
   onClose: () => void;
   children: ReactNode;
@@ -1146,6 +1270,7 @@ function ProductWarehouseDialog({
         {message === "" ? null : (
           <p className="form-status form-status-error" role="alert">{message}</p>
         )}
+        {messageAction}
       </section>
     </div>,
     document.body,
@@ -1180,12 +1305,14 @@ function ItemCard({
   itemId,
   onCorrect,
   onEdit,
+  onMove,
   onOpenReservation,
 }: {
   data: ProductWarehouseResponse;
   itemId: string;
   onCorrect: (itemId: string) => void;
   onEdit: (itemId: string) => void;
+  onMove: (itemId: string) => void;
   onOpenReservation: (reservationId: string) => void;
 }) {
   const item = data.items.find((entry) => entry.id === itemId);
@@ -1222,6 +1349,7 @@ function ItemCard({
           ["Механическая прочность, Н/мм² (МПа)", formatDecimal(item.mechanicalStrength)],
           ["Количество на поддоне, шт.", item.piecesPerPallet === null ? "—" : formatPieces(item.piecesPerPallet)],
           ["Вес на поддоне, т", formatDecimal(item.palletWeight)],
+          ["Место хранения", item.storageLocation || "—"],
           ["Внесено", `${formatDateTime(item.createdAt)}, ${item.createdByDisplayName}`],
         ]}
       />
@@ -1230,6 +1358,11 @@ function ItemCard({
           {data.roles.includes("output") ? (
             <button className="secondary-button" type="button" onClick={() => onEdit(item.id)}>
               Изменить характеристики
+            </button>
+          ) : null}
+          {data.roles.includes("warehouse") ? (
+            <button className="secondary-button" type="button" onClick={() => onMove(item.id)}>
+              {item.storageLocation === "" ? "Указать место хранения" : "Изменить место хранения"}
             </button>
           ) : null}
           {canCorrectProductWarehouseStock(data.roles) ? (
@@ -1444,6 +1577,11 @@ function ItemForm({
                 onChange={(event) => update({ palletWeight: event.currentTarget.value })}
               />
             </label>
+            <StorageLocationField
+              items={data.items}
+              value={draft.storageLocation}
+              onChange={(storageLocation) => update({ storageLocation })}
+            />
           </div>
           {identityLocked ? (
             <p className="product-warehouse-hint">
@@ -1458,6 +1596,88 @@ function ItemForm({
               {isSaving
                 ? <LoadingIndicator label="Сохраняем…" variant="button" />
                 : isCreate ? "Внести выпуск" : "Сохранить"}
+            </button>
+          </div>
+        </fieldset>
+      </form>
+    </>
+  );
+}
+
+/** Место хранения — свободный текст; подсказки — места, уже указанные у других позиций. */
+function StorageLocationField({
+  items,
+  value,
+  onChange,
+}: {
+  items: readonly ProductWarehouseItem[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const listId = `product-warehouse-locations-${useId().replaceAll(":", "")}`;
+  const locations = [...new Set(items.map(({ storageLocation }) => storageLocation).filter((location) => location !== ""))]
+    .sort((left, right) => left.localeCompare(right, "ru"));
+  return (
+    <label className="admin-db-editor-field">
+      <span>Место хранения</span>
+      <input
+        autoComplete="off"
+        list={listId}
+        maxLength={productWarehouseLimits.storageLocationMaxLength}
+        placeholder="Склад, ряд, место"
+        value={value}
+        onChange={(event) => onChange(event.currentTarget.value)}
+      />
+      <datalist id={listId}>
+        {locations.map((location) => <option key={location} value={location} />)}
+      </datalist>
+    </label>
+  );
+}
+
+function StorageLocationForm({
+  item,
+  items,
+  isSaving,
+  onCancel,
+  onInvalid,
+  onSubmit,
+}: {
+  item: ProductWarehouseItem | undefined;
+  items: readonly ProductWarehouseItem[];
+  isSaving: boolean;
+  onCancel: () => void;
+  onInvalid: (message: string) => void;
+  onSubmit: (item: ProductWarehouseItem, storageLocation: string) => Promise<boolean>;
+}) {
+  const [storageLocation, setStorageLocation] = useState(item?.storageLocation ?? "");
+  if (item === undefined) return <p className="laboratory-empty-note">Позиции нет на складе.</p>;
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (item === undefined) return;
+    const validation = validateProductWarehouseStorageLocation({ storageLocation });
+    if (!validation.ok) {
+      onInvalid(validation.errors.join(" "));
+      return;
+    }
+    await onSubmit(item, storageLocation);
+  }
+
+  return (
+    <>
+      <CardHeading
+        eyebrow="Место хранения"
+        title={item.productBrand}
+        subtitle={`Выпуск ${formatDate(item.releaseDate)} · остаток ${formatPieces(item.stockPieces)} шт.`}
+      />
+      <form className="product-warehouse-form" noValidate onSubmit={submit}>
+        <fieldset disabled={isSaving}>
+          <StorageLocationField items={items} value={storageLocation} onChange={setStorageLocation} />
+          <div className="admin-db-actions product-warehouse-actions">
+            <button className="secondary-button" type="button" onClick={onCancel}>Отмена</button>
+            <button className="primary-button" type="submit">
+              {isSaving ? <LoadingIndicator label="Сохраняем…" variant="button" /> : "Сохранить"}
             </button>
           </div>
         </fieldset>
@@ -1775,31 +1995,56 @@ function ResubmitForm({
 }
 
 function ClientCard({
-  canConfirm,
+  isWarehouse,
   company,
   isSaving,
   reservations,
   onConfirm,
+  onEditSelection,
+  onInvalid,
   onOpenReservation,
+  onShip,
 }: {
-  /** Роль склада: заявки клиента подтверждаются галочками и одной кнопкой (доработка задачи 161). */
-  canConfirm: boolean;
+  /** Роль склада: подтверждение галочками и отгрузка — прямо в карточке клиента (доработки задачи 161). */
+  isWarehouse: boolean;
   company: ProductWarehouseCompany | undefined;
   isSaving: boolean;
   reservations: ProductWarehouseReservation[];
   onConfirm: (company: ProductWarehouseCompany, reservations: ProductWarehouseReservation[]) => Promise<boolean>;
+  /** Отметки изменились: прежняя ошибка, в том числе нехватка остатка, к ним уже не относится. */
+  onEditSelection: () => void;
+  onInvalid: (message: string) => void;
   onOpenReservation: (reservationId: string) => void;
+  onShip: (company: ProductWarehouseCompany, shipment: ProductWarehouseClientShipmentSubmission) => Promise<boolean>;
 }) {
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const [shipQuantities, setShipQuantities] = useState<Readonly<Record<string, string>>>({});
+  const [documentNumber, setDocumentNumber] = useState("");
+  const [documentDate, setDocumentDate] = useState(todayDate);
+  // A decided request loses its tick: sent again after a correction, it has to be ticked anew.
+  useEffect(() => {
+    const confirmableIds = new Set(reservations.filter(canConfirmProductWarehouseReservation).map(({ id }) => id));
+    setSelected((current) => {
+      const kept = [...current].filter((id) => confirmableIds.has(id));
+      return kept.length === current.size ? current : new Set(kept);
+    });
+  }, [reservations]);
   if (company === undefined) return <p className="laboratory-empty-note">Клиент не найден.</p>;
   const summary = summarizeClient(company, reservations);
   const sorted = [...reservations].sort(compareReservations);
-  const confirmable = canConfirm ? sorted.filter(canConfirmProductWarehouseReservation) : [];
+  const confirmable = isWarehouse ? sorted.filter(canConfirmProductWarehouseReservation) : [];
   // A reservation decided meanwhile (another storekeeper, a reload) drops out of the selection.
   const chosen = confirmable.filter(({ id }) => selected.has(id));
-  const hasOwnPending = canConfirm && reservations.some(({ status, isOwn }) => status === "pending" && isOwn);
+  const hasOwnPending = isWarehouse && reservations.some(({ status, isOwn }) => status === "pending" && isOwn);
+  const shippable = isWarehouse ? sorted.filter(({ status }) => isHoldingProductWarehouseReservation(status)) : [];
+  const shipLines = shippable.flatMap((reservation) => {
+    const quantityPieces = shipQuantities[reservation.id]?.trim() ?? "";
+    return quantityPieces === "" ? [] : [{ reservation, quantityPieces }];
+  });
+  const shipPieces = shipLines.reduce((sum, { quantityPieces }) => sum + (readWholePieces(quantityPieces) ?? 0), 0);
 
   function toggle(reservationId: string, checked: boolean) {
+    onEditSelection();
     setSelected((current) => {
       const next = new Set(current);
       if (checked) next.add(reservationId);
@@ -1807,6 +2052,33 @@ function ClientCard({
       return next;
     });
   }
+
+  async function ship(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (company === undefined) return;
+    const shipment: ProductWarehouseClientShipmentSubmission = {
+      lines: shipLines.map(({ reservation, quantityPieces }) => ({ reservationId: reservation.id, quantityPieces })),
+      documentNumber,
+      documentDate,
+    };
+    const validation = validateProductWarehouseClientShipment(shipment);
+    if (!validation.ok) {
+      onInvalid(validation.errors.join(" "));
+      return;
+    }
+    const tooMuch = shipLines.find(({ reservation, quantityPieces }) =>
+      (readWholePieces(quantityPieces) ?? 0) > reservation.remainingPieces);
+    if (tooMuch !== undefined) {
+      const { productBrand, releaseDate, remainingPieces } = tooMuch.reservation;
+      onInvalid(`${productBrand}, выпуск ${formatDate(releaseDate)}: отгрузить можно не больше остатка брони — ${formatPieces(remainingPieces)} шт.`);
+      return;
+    }
+    if (await onShip(company, shipment)) {
+      setShipQuantities({});
+      setDocumentNumber("");
+    }
+  }
+
   return (
     <>
       <CardHeading eyebrow="Клиент" title={company.name} />
@@ -1825,6 +2097,14 @@ function ClientCard({
         confirmation={confirmable.length === 0 ? undefined : { selected, disabled: isSaving, onToggle: toggle }}
         emptyText="Броней у клиента нет."
         reservations={sorted}
+        shipment={shippable.length === 0 ? undefined : {
+          quantities: shipQuantities,
+          disabled: isSaving,
+          onQuantity: (reservationId, quantity) => {
+            onEditSelection();
+            setShipQuantities((current) => ({ ...current, [reservationId]: quantity }));
+          },
+        }}
         onOpen={onOpenReservation}
       />
       {confirmable.length > 0 ? (
@@ -1851,6 +2131,42 @@ function ClientCard({
       ) : null}
       {hasOwnPending ? (
         <p className="product-warehouse-hint">Свои заявки подтверждает другой сотрудник склада.</p>
+      ) : null}
+      {shippable.length > 0 ? (
+        <form className="product-warehouse-selection" aria-label="Отгрузка клиенту" noValidate onSubmit={ship}>
+          <p>
+            {shipLines.length === 0
+              ? "Отгрузка: впишите фактически отгруженное количество в столбец «Отгрузить, шт.»."
+              : `К отгрузке: ${formatCount(shipLines.length, ["бронь", "брони", "броней"])}, ${formatPieces(shipPieces)} шт. Забронированное уменьшится на это количество.`}
+          </p>
+          {shipLines.length === 0 ? null : (
+            <fieldset className="product-warehouse-shipment-fields" disabled={isSaving}>
+              <label className="admin-db-editor-field">
+                <span>Номер отгрузочного документа</span>
+                <input
+                  maxLength={productWarehouseLimits.documentNumberMaxLength}
+                  value={documentNumber}
+                  onChange={(event) => setDocumentNumber(event.currentTarget.value)}
+                />
+              </label>
+              <label className="admin-db-editor-field">
+                <span>Дата отгрузочного документа</span>
+                <input
+                  type="date"
+                  min={productWarehouseLimits.minDate}
+                  max={productWarehouseLimits.maxDate}
+                  value={documentDate}
+                  onChange={(event) => setDocumentDate(event.currentTarget.value)}
+                />
+              </label>
+            </fieldset>
+          )}
+          <div className="admin-db-actions">
+            <button className="primary-button" disabled={isSaving || shipLines.length === 0} type="submit">
+              {isSaving ? <LoadingIndicator label="Сохраняем…" variant="button" /> : "Внести отгрузку"}
+            </button>
+          </div>
+        </form>
       ) : null}
     </>
   );
@@ -2296,6 +2612,7 @@ function emptyItemDraft(): ItemDraft {
     mechanicalStrength: "",
     piecesPerPallet: "",
     palletWeight: "",
+    storageLocation: "",
   };
 }
 
@@ -2311,6 +2628,7 @@ function toItemDraft(item: ProductWarehouseItem): ItemDraft {
     mechanicalStrength: item.mechanicalStrength?.replace(".", ",") ?? "",
     piecesPerPallet: item.piecesPerPallet === null ? "" : String(item.piecesPerPallet),
     palletWeight: item.palletWeight?.replace(".", ",") ?? "",
+    storageLocation: item.storageLocation,
   };
 }
 
@@ -2330,6 +2648,7 @@ function toItemSubmission(
     mechanicalStrength: draft.mechanicalStrength,
     piecesPerPallet: draft.piecesPerPallet,
     palletWeight: draft.palletWeight,
+    storageLocation: draft.storageLocation,
   };
 }
 

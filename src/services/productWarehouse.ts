@@ -1,5 +1,7 @@
 import {
   readProductWarehouseResponse,
+  readProductWarehouseShortage,
+  type ProductWarehouseClientShipmentSubmission,
   type ProductWarehouseCorrectionSubmission,
   type ProductWarehouseDecision,
   type ProductWarehouseItemSubmission,
@@ -7,6 +9,7 @@ import {
   type ProductWarehouseResponse,
   type ProductWarehouseResubmission,
   type ProductWarehouseShipmentSubmission,
+  type ProductWarehouseShortage,
 } from "../contracts/productWarehouse.js";
 import { buildDevAccessHeaders } from "./devAccessSessionStorage.js";
 import {
@@ -19,7 +22,7 @@ type RequestOptions = { baseUrl?: string; signal?: AbortSignal };
 /** Ответ на чтение и на любое изменение — полное актуальное состояние раздела. */
 export type ProductWarehouseResult =
   | ({ status: "ready" } & ProductWarehouseResponse)
-  | { status: "error"; message: string; httpStatus?: number };
+  | { status: "error"; message: string; httpStatus?: number; shortage?: ProductWarehouseShortage };
 
 const basePath = "/api/product-warehouse";
 
@@ -45,6 +48,11 @@ export function updateProductWarehouseItem(
   options: RequestOptions = {},
 ) {
   return requestState(itemPath(id), "PATCH", submission, options);
+}
+
+/** Склад указывает, где лежит позиция; пустая строка — место не указано. */
+export function moveProductWarehouseItem(id: string, storageLocation: string, options: RequestOptions = {}) {
+  return requestState(`${itemPath(id)}/storage-location`, "PATCH", { storageLocation }, options);
 }
 
 export function correctProductWarehouseStock(
@@ -109,6 +117,14 @@ export function shipProductWarehouseReservation(
   return requestState(reservationPath(id, "shipments"), "POST", shipment, options);
 }
 
+/** Отгрузка клиенту: несколько его броней по одному отгрузочному документу. */
+export function shipProductWarehouseClient(
+  shipment: ProductWarehouseClientShipmentSubmission,
+  options: RequestOptions = {},
+) {
+  return requestState(`${basePath}/reservations/shipments`, "POST", shipment, options);
+}
+
 async function requestState(
   path: string,
   method: "GET" | "POST" | "PATCH",
@@ -136,11 +152,14 @@ async function requestState(
   }
   const payload: unknown = await response.json().catch(() => undefined);
   if (!response.ok) {
+    const error = readError(payload);
     return {
       status: "error",
-      message: readErrorMessage(payload) ??
-        (method === "GET" ? "Не удалось загрузить склад." : "Не удалось сохранить изменение."),
+      message: typeof error?.message === "string"
+        ? error.message
+        : method === "GET" ? "Не удалось загрузить склад." : "Не удалось сохранить изменение.",
       httpStatus: response.status,
+      shortage: readProductWarehouseShortage(error?.shortage),
     };
   }
   const parsed = readProductWarehouseResponse(payload);
@@ -149,10 +168,7 @@ async function requestState(
     : { status: "ready", ...parsed };
 }
 
-function readErrorMessage(payload: unknown) {
+function readError(payload: unknown): { message?: unknown; shortage?: unknown } | undefined {
   if (typeof payload !== "object" || payload === null || !("error" in payload)) return undefined;
-  const error = payload.error;
-  return typeof error === "object" && error !== null && "message" in error && typeof error.message === "string"
-    ? error.message
-    : undefined;
+  return typeof payload.error === "object" && payload.error !== null ? payload.error : undefined;
 }

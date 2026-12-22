@@ -17,6 +17,8 @@ import {
   type ProductWarehouseMovementKind,
   type ProductWarehouseReservation,
   type ProductWarehouseReservationStatus,
+  type ProductWarehouseShortage,
+  type ValidatedProductWarehouseClientShipment,
   type ValidatedProductWarehouseCorrection,
   type ValidatedProductWarehouseItem,
   type ValidatedProductWarehouseReservationRequest,
@@ -50,6 +52,14 @@ export class ProductWarehouseConflictError extends Error {
   }
 }
 
+/** Свободного остатка не хватает на подтверждаемую заявку: склад отклоняет её с комментарием. */
+export class ProductWarehouseShortageError extends ProductWarehouseConflictError {
+  constructor(readonly shortage: ProductWarehouseShortage) {
+    super(`Свободного остатка не хватает: доступно ${shortage.availablePieces} шт. Отклоните заявку с комментарием.`);
+    this.name = "ProductWarehouseShortageError";
+  }
+}
+
 /** Исправить, отозвать или отменить можно только свою заявку. */
 export class ProductWarehouseForbiddenError extends Error {
   constructor(message: string) {
@@ -78,6 +88,11 @@ export type ProductWarehouseReservationRecord = {
   requestedByUserId: string;
 };
 
+export type ProductWarehouseShipmentRecord = {
+  record: ProductWarehouseReservationRecord;
+  movement: ProductWarehouseMovement;
+};
+
 export type ProductWarehouseRepository = {
   /** Позиции, брони (свежие сверху), компании и реестр «Движение по складу». */
   read: (viewer: ProductWarehouseViewer) => Promise<ProductWarehouseSnapshot>;
@@ -98,6 +113,12 @@ export type ProductWarehouseRepository = {
   updateItem: (input: {
     id: string;
     item: ValidatedProductWarehouseItem;
+    actor: ProductWarehouseActor;
+  }) => Promise<{ before: ProductWarehouseItem; after: ProductWarehouseItem }>;
+  /** Must run inside the same database transaction as the audit write; место хранения меняет и склад (задача 163). */
+  moveItem: (input: {
+    id: string;
+    storageLocation: string | null;
     actor: ProductWarehouseActor;
   }) => Promise<{ before: ProductWarehouseItem; after: ProductWarehouseItem }>;
   /** Must run inside the same database transaction as the audit write; остаток не меньше забронированного. */
@@ -170,7 +191,16 @@ export type ProductWarehouseRepository = {
     id: string;
     shipment: ValidatedProductWarehouseShipment;
     actor: ProductWarehouseActor;
-  }) => Promise<{ record: ProductWarehouseReservationRecord; movement: ProductWarehouseMovement }>;
+  }) => Promise<ProductWarehouseShipmentRecord>;
+  /**
+   * Must run inside the same database transaction as the audit writes. Отгрузка
+   * нескольких броней по одному документу: те же правила для каждой, первая
+   * неподходящая отменяет всё (ошибка называет позицию).
+   */
+  shipReservations: (input: {
+    shipment: ValidatedProductWarehouseClientShipment;
+    actor: ProductWarehouseActor;
+  }) => Promise<ProductWarehouseShipmentRecord[]>;
 };
 
 type ItemRow = RowDataPacket & {
@@ -187,6 +217,7 @@ type ItemRow = RowDataPacket & {
   mechanical_strength: string | number | null;
   pieces_per_pallet: number | string | null;
   pallet_weight: string | number | null;
+  storage_location: string | null;
   created_by_display_name: string;
   created_at: Date | string;
   updated_by_display_name: string;
@@ -246,6 +277,7 @@ type MovementRow = RowDataPacket & {
 const itemSelect = `select items.id, items.product_brand, items.normative_document, items.stock_pieces,
     items.reserved_pieces, items.release_date, items.chamotte, items.mechanical_damage,
     items.has_meltdowns, items.mechanical_strength, items.pieces_per_pallet, items.pallet_weight,
+    items.storage_location,
     items.created_by_display_name, items.created_at, items.updated_by_display_name, items.updated_at,
     (select coalesce(sum(reservations.quantity_pieces), 0) from product_warehouse_reservations reservations
       where reservations.item_id = items.id and reservations.status = 'pending') as pending_pieces
@@ -409,9 +441,11 @@ export function createProductWarehouseRepository(
     if (decision === "confirm") {
       const available = locked.item.stockPieces - locked.item.reservedPieces;
       if (locked.quantityPieces > available) {
-        throw new ProductWarehouseConflictError(
-          `Свободного остатка не хватает: доступно ${available} шт. Отклоните заявку с комментарием.`,
-        );
+        throw new ProductWarehouseShortageError({
+          reservationId: locked.id,
+          quantityPieces: locked.quantityPieces,
+          availablePieces: available,
+        });
       }
       await pool.query(
         "update product_warehouse_items set reserved_pieces = reserved_pieces + ? where id = ?",
@@ -426,6 +460,114 @@ export function createProductWarehouseRepository(
       [decision === "confirm" ? "confirmed" : "rejected", actor.userId, actor.displayName, timestamp, comment, locked.id],
     );
     return readRecord(locked.id, actor.userId);
+  }
+
+  /**
+   * Отгрузка по брони, уже заблокированной вместе с позицией: остаток и
+   * забронированное уменьшаются на фактически отгруженное.
+   */
+  async function shipLockedReservation(
+    locked: LockedReservation,
+    shipment: ValidatedProductWarehouseShipment,
+    actor: ProductWarehouseActor,
+  ) {
+    if (locked.status !== "confirmed" && locked.status !== "partially_shipped") {
+      throw new ProductWarehouseConflictError(
+        locked.status === "pending"
+          ? "Отгрузить можно только подтверждённую бронь."
+          : "Бронь уже закрыта. Обновите список.",
+      );
+    }
+    const remaining = locked.quantityPieces - locked.shippedPieces;
+    if (shipment.quantityPieces > remaining) {
+      throw new ProductWarehouseConflictError(
+        `Отгрузить можно не больше остатка брони: ${remaining} шт. Сверх брони — только по новой подтверждённой брони.`,
+      );
+    }
+    // The reserved counter never exceeds the stock, so neither value goes below zero here.
+    const stockAfter = locked.item.stockPieces - shipment.quantityPieces;
+    const remainingAfter = remaining - shipment.quantityPieces;
+    const timestamp = toSqlDateTime(now());
+    await pool.query(
+      `update product_warehouse_items
+        set stock_pieces = ?, reserved_pieces = reserved_pieces - ?,
+          updated_by_user_id = ?, updated_by_display_name = ?, updated_at = ?
+        where id = ?`,
+      [stockAfter, shipment.quantityPieces, actor.userId, actor.displayName, timestamp, locked.item.id],
+    );
+    await pool.query(
+      remainingAfter === 0
+        ? `update product_warehouse_reservations
+            set shipped_pieces = shipped_pieces + ?, status = 'closed',
+              closed_by_user_id = ?, closed_by_display_name = ?, closed_at = ?
+            where id = ?`
+        : `update product_warehouse_reservations
+            set shipped_pieces = shipped_pieces + ?, status = 'partially_shipped'
+            where id = ?`,
+      remainingAfter === 0
+        ? [shipment.quantityPieces, actor.userId, actor.displayName, timestamp, locked.id]
+        : [shipment.quantityPieces, locked.id],
+    );
+    const movement = await insertMovement({
+      item: locked.item,
+      kind: "shipment",
+      changePieces: -shipment.quantityPieces,
+      stockAfterPieces: stockAfter,
+      reservationId: locked.id,
+      companyId: locked.companyId,
+      reservationRemainingPieces: remainingAfter,
+      documentNumber: shipment.documentNumber,
+      documentDate: shipment.documentDate,
+      comment: shipment.comment,
+      actor,
+      timestamp,
+    });
+    return { record: await readRecord(locked.id, actor.userId), movement };
+  }
+
+  /**
+   * Одно действие склада над несколькими бронями: всё или ничего. Позиции
+   * блокируются в порядке ID, как при любом другом изменении, поэтому пачки не
+   * ждут друг друга по кругу; заявки одной позиции идут по времени отправки —
+   * свободный остаток достаётся более ранней. Ошибка называет позицию.
+   */
+  async function applyToReservations<Result>(
+    ids: readonly string[],
+    apply: (locked: LockedReservation) => Promise<Result>,
+  ): Promise<Result[]> {
+    const targets: { id: string; itemId: string; submittedAt: string }[] = [];
+    for (const id of ids) {
+      const [rows] = await pool.query<(RowDataPacket & { item_id: string; submitted_at: Date | string })[]>(
+        "select item_id, submitted_at from product_warehouse_reservations where id = ?",
+        [id],
+      );
+      const row = rows[0];
+      if (row === undefined) throw new ProductWarehouseReservationNotFoundError();
+      targets.push({ id, itemId: row.item_id, submittedAt: toIsoString(row.submitted_at) });
+    }
+    targets.sort((left, right) =>
+      left.itemId.localeCompare(right.itemId) ||
+      left.submittedAt.localeCompare(right.submittedAt) ||
+      left.id.localeCompare(right.id));
+    const results = new Map<string, Result>();
+    for (const { id } of targets) {
+      // Each check reads the item under its lock after the previous changes of this batch.
+      const locked = await lockReservation(id);
+      try {
+        results.set(id, await apply(locked));
+      } catch (error) {
+        if (error instanceof ProductWarehouseConflictError || error instanceof ProductWarehouseForbiddenError) {
+          error.message = `${describeLockedItem(locked.item)}: ${error.message}`;
+        }
+        throw error;
+      }
+    }
+    // The answer keeps the order of the request, not the order of the locks.
+    return ids.map((id) => {
+      const result = results.get(id);
+      if (result === undefined) throw new Error(`The reservation ${id} was not read back.`);
+      return result;
+    });
   }
 
   /**
@@ -514,6 +656,7 @@ export function createProductWarehouseRepository(
       item.mechanicalStrength,
       item.piecesPerPallet,
       item.palletWeight,
+      item.storageLocation,
     ];
   }
 
@@ -601,11 +744,11 @@ export function createProductWarehouseRepository(
       await pool.query(
         `insert into product_warehouse_items (
           id, product_brand, normative_document, release_date, chamotte, mechanical_damage,
-          has_meltdowns, mechanical_strength, pieces_per_pallet, pallet_weight,
+          has_meltdowns, mechanical_strength, pieces_per_pallet, pallet_weight, storage_location,
           stock_pieces, reserved_pieces,
           created_by_user_id, created_by_display_name, created_at,
           updated_by_user_id, updated_by_display_name, updated_at
-        ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+        ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           ...characteristicValues(item),
@@ -655,10 +798,22 @@ export function createProductWarehouseRepository(
         `update product_warehouse_items
           set product_brand = ?, normative_document = ?, release_date = ?, chamotte = ?,
             mechanical_damage = ?, has_meltdowns = ?, mechanical_strength = ?,
-            pieces_per_pallet = ?, pallet_weight = ?,
+            pieces_per_pallet = ?, pallet_weight = ?, storage_location = ?,
             updated_by_user_id = ?, updated_by_display_name = ?, updated_at = ?
           where id = ?`,
         [...characteristicValues(item), actor.userId, actor.displayName, toSqlDateTime(now()), id],
+      );
+      return { before, after: await readItem(id) };
+    },
+
+    async moveItem({ id, storageLocation, actor }) {
+      await lockItem(id);
+      const before = await readItem(id);
+      await pool.query(
+        `update product_warehouse_items
+          set storage_location = ?, updated_by_user_id = ?, updated_by_display_name = ?, updated_at = ?
+          where id = ?`,
+        [storageLocation, actor.userId, actor.displayName, toSqlDateTime(now()), id],
       );
       return { before, after: await readItem(id) };
     },
@@ -804,40 +959,7 @@ export function createProductWarehouseRepository(
     },
 
     async confirmReservations({ ids, actor }) {
-      // Locks follow the item order of every other change, so batches never wait for each other.
-      const targets: { id: string; itemId: string }[] = [];
-      for (const id of ids) {
-        const [rows] = await pool.query<(RowDataPacket & { item_id: string })[]>(
-          "select item_id from product_warehouse_reservations where id = ?",
-          [id],
-        );
-        const itemId = rows[0]?.item_id;
-        if (itemId === undefined) throw new ProductWarehouseReservationNotFoundError();
-        targets.push({ id, itemId });
-      }
-      targets.sort((left, right) => left.itemId.localeCompare(right.itemId) || left.id.localeCompare(right.id));
-      const records: ProductWarehouseReservationRecord[] = [];
-      for (const { id } of targets) {
-        // Each check reads the item under its lock after the previous confirmations of this batch.
-        const locked = await lockReservation(id);
-        try {
-          records.push(await decideLockedReservation(locked, "confirm", null, actor));
-        } catch (error) {
-          if (error instanceof ProductWarehouseConflictError) {
-            throw new ProductWarehouseConflictError(`${describeLockedItem(locked.item)}: ${error.message}`);
-          }
-          if (error instanceof ProductWarehouseForbiddenError) {
-            throw new ProductWarehouseForbiddenError(`${describeLockedItem(locked.item)}: ${error.message}`);
-          }
-          throw error;
-        }
-      }
-      // The answer keeps the order of the request, not the order of the locks.
-      return ids.map((id) => {
-        const record = records.find((entry) => entry.reservation.id === id);
-        if (record === undefined) throw new Error(`The confirmed reservation ${id} was not read back.`);
-        return record;
-      });
+      return applyToReservations(ids, (locked) => decideLockedReservation(locked, "confirm", null, actor));
     },
 
     async decideCancellation({ id, decision, comment, actor }) {
@@ -874,59 +996,16 @@ export function createProductWarehouseRepository(
     },
 
     async shipReservation({ id, shipment, actor }) {
-      const locked = await lockReservation(id);
-      if (locked.status !== "confirmed" && locked.status !== "partially_shipped") {
-        throw new ProductWarehouseConflictError(
-          locked.status === "pending"
-            ? "Отгрузить можно только подтверждённую бронь."
-            : "Бронь уже закрыта. Обновите список.",
-        );
-      }
-      const remaining = locked.quantityPieces - locked.shippedPieces;
-      if (shipment.quantityPieces > remaining) {
-        throw new ProductWarehouseConflictError(
-          `Отгрузить можно не больше остатка брони: ${remaining} шт. Сверх брони — только по новой подтверждённой брони.`,
-        );
-      }
-      // The reserved counter never exceeds the stock, so neither value goes below zero here.
-      const stockAfter = locked.item.stockPieces - shipment.quantityPieces;
-      const remainingAfter = remaining - shipment.quantityPieces;
-      const timestamp = toSqlDateTime(now());
-      await pool.query(
-        `update product_warehouse_items
-          set stock_pieces = ?, reserved_pieces = reserved_pieces - ?,
-            updated_by_user_id = ?, updated_by_display_name = ?, updated_at = ?
-          where id = ?`,
-        [stockAfter, shipment.quantityPieces, actor.userId, actor.displayName, timestamp, locked.item.id],
-      );
-      await pool.query(
-        remainingAfter === 0
-          ? `update product_warehouse_reservations
-              set shipped_pieces = shipped_pieces + ?, status = 'closed',
-                closed_by_user_id = ?, closed_by_display_name = ?, closed_at = ?
-              where id = ?`
-          : `update product_warehouse_reservations
-              set shipped_pieces = shipped_pieces + ?, status = 'partially_shipped'
-              where id = ?`,
-        remainingAfter === 0
-          ? [shipment.quantityPieces, actor.userId, actor.displayName, timestamp, id]
-          : [shipment.quantityPieces, id],
-      );
-      const movement = await insertMovement({
-        item: locked.item,
-        kind: "shipment",
-        changePieces: -shipment.quantityPieces,
-        stockAfterPieces: stockAfter,
-        reservationId: id,
-        companyId: locked.companyId,
-        reservationRemainingPieces: remainingAfter,
-        documentNumber: shipment.documentNumber,
-        documentDate: shipment.documentDate,
-        comment: shipment.comment,
+      return shipLockedReservation(await lockReservation(id), shipment, actor);
+    },
+
+    async shipReservations({ shipment: { lines, documentNumber, documentDate }, actor }) {
+      const quantities = new Map(lines.map(({ reservationId, quantityPieces }) => [reservationId, quantityPieces]));
+      return applyToReservations(lines.map(({ reservationId }) => reservationId), (locked) => shipLockedReservation(
+        locked,
+        { quantityPieces: quantities.get(locked.id) ?? 0, documentNumber, documentDate, comment: null },
         actor,
-        timestamp,
-      });
-      return { record: await readRecord(id, actor.userId), movement };
+      ));
     },
   };
 }
@@ -957,6 +1036,7 @@ function toItem(row: ItemRow): ProductWarehouseItem {
       productWarehouseLimits.palletWeightDecimals,
       productWarehouseLimits.maxPalletWeight,
     ),
+    storageLocation: row.storage_location ?? "",
     createdByDisplayName: row.created_by_display_name,
     createdAt: toIsoString(row.created_at),
     updatedByDisplayName: row.updated_by_display_name,
@@ -1036,7 +1116,7 @@ function toIsoString(value: Date | string) {
   return value instanceof Date ? value.toISOString() : String(value);
 }
 
-/** «ШП-30, выпуск 01.12.2026»: позиция в ошибке пакетного подтверждения. */
+/** «ШП-30, выпуск 01.12.2026»: позиция в ошибке действия над несколькими бронями. */
 function describeLockedItem(item: LockedItem) {
   const [year, month, day] = item.releaseDate.split("-");
   const releaseDate = year === undefined || month === undefined || day === undefined

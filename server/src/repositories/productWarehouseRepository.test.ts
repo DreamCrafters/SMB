@@ -10,6 +10,7 @@ import {
   ProductWarehouseForbiddenError,
   ProductWarehouseItemNotFoundError,
   ProductWarehouseReservationNotFoundError,
+  ProductWarehouseShortageError,
   createProductWarehouseRepository,
 } from "./productWarehouseRepository.js";
 
@@ -26,6 +27,7 @@ type ItemRecord = {
   mechanical_strength: string | null;
   pieces_per_pallet: number | null;
   pallet_weight: string | null;
+  storage_location: string | null;
   created_by_display_name: string;
   created_at: string;
   updated_by_display_name: string;
@@ -156,7 +158,7 @@ function createMemoryPool({ warehouseUserIds = [] as string[] } = {}) {
       lockedItems.push(String(p[0]));
       return [items.filter((item) => item.id === p[0]), []];
     }
-    if (text.startsWith("select item_id from product_warehouse_reservations")) {
+    if (/^select item_id(?:, submitted_at)? from product_warehouse_reservations/u.test(text)) {
       return [reservations.filter((reservation) => reservation.id === p[0]), []];
     }
     if (text.startsWith("select company_id, status, quantity_pieces, shipped_pieces")) {
@@ -205,12 +207,13 @@ function createMemoryPool({ warehouseUserIds = [] as string[] } = {}) {
         mechanical_strength: p[7] === null ? null : `${String(p[7])}.00`,
         pieces_per_pallet: p[8] as number | null,
         pallet_weight: p[9] === null ? null : String(p[9]),
-        stock_pieces: Number(p[10]),
+        storage_location: p[10] as string | null,
+        stock_pieces: Number(p[11]),
         reserved_pieces: 0,
-        created_by_display_name: String(p[12]),
-        created_at: String(p[13]),
-        updated_by_display_name: String(p[15]),
-        updated_at: String(p[16]),
+        created_by_display_name: String(p[13]),
+        created_at: String(p[14]),
+        updated_by_display_name: String(p[16]),
+        updated_at: String(p[17]),
       });
       return ok();
     }
@@ -226,11 +229,15 @@ function createMemoryPool({ warehouseUserIds = [] as string[] } = {}) {
       return ok();
     }
     if (text.startsWith("update product_warehouse_items set product_brand = ?")) {
-      Object.assign(findItem(p[12]), {
+      Object.assign(findItem(p[13]), {
         product_brand: p[0], normative_document: p[1], release_date: p[2], chamotte: p[3],
         mechanical_damage: p[4], has_meltdowns: p[5], mechanical_strength: p[6], pieces_per_pallet: p[7],
-        pallet_weight: p[8], updated_by_display_name: p[10], updated_at: p[11],
+        pallet_weight: p[8], storage_location: p[9], updated_by_display_name: p[11], updated_at: p[12],
       });
+      return ok();
+    }
+    if (text.startsWith("update product_warehouse_items set storage_location = ?")) {
+      Object.assign(findItem(p[4]), { storage_location: p[0], updated_by_display_name: p[2], updated_at: p[3] });
       return ok();
     }
     if (text.startsWith("update product_warehouse_items set stock_pieces = ?, reserved_pieces = reserved_pieces - ?")) {
@@ -346,6 +353,7 @@ const item: ValidatedProductWarehouseItem = {
   mechanicalStrength: "35",
   piecesPerPallet: 240,
   palletWeight: "1.25",
+  storageLocation: null,
 };
 
 function request(
@@ -571,6 +579,90 @@ test("a batch checks every ticked request against what the earlier ones of the s
   await assert.rejects(
     repository.confirmReservations({ ids: lines, actor: storekeeper }),
     (error) => error instanceof ProductWarehouseConflictError && /доступно 40 шт/u.test(error.message),
+  );
+});
+
+test("a shortage names the request with its numbers; of two requests for one item the earlier takes the free stock", async () => {
+  const memory = createMemoryPool();
+  // Later rows get smaller ids, so only the time of sending can put the earlier request first.
+  let id = 900;
+  let minute = 0;
+  const repository = createProductWarehouseRepository(memory.pool, {
+    createId: () => `id-${String(id -= 1)}`,
+    now: () => new Date(Date.UTC(2026, 11, 22, 8, minute += 1)),
+  });
+  const { item: created } = await repository.createItem({ item, stockPieces: 400, actor: otk });
+  const send = async (quantityPieces: number) => (await repository.createReservations({
+    request: request([{ itemId: created.id, quantityPieces }]), actor: sales,
+  })).records[0]?.reservation.id ?? "";
+  const earlier = await send(300);
+  const later = await send(200);
+  assert.ok(later < earlier);
+  await assert.rejects(
+    repository.confirmReservations({ ids: [later, earlier], actor: storekeeper }),
+    (error) => {
+      assert.ok(error instanceof ProductWarehouseShortageError);
+      assert.deepEqual(error.shortage, { reservationId: later, quantityPieces: 200, availablePieces: 100 });
+      assert.match(error.message, /^ШСУ-35, выпуск 01\.12\.2026: Свободного остатка не хватает: доступно 100 шт/u);
+      return true;
+    },
+  );
+});
+
+test("a client shipment writes one document for several reservations, all or nothing, and lowers what is reserved", async () => {
+  const { memory, repository } = setup();
+  const { item: first } = await repository.createItem({ item, stockPieces: 500, actor: otk });
+  const { item: second } = await repository.createItem({ item: { ...item, releaseDate: "2026-12-02" }, stockPieces: 200, actor: otk });
+  const [onSecond, onFirst] = (await repository.createReservations({
+    request: request([{ itemId: second.id, quantityPieces: 200 }, { itemId: first.id, quantityPieces: 450 }]),
+    actor: sales,
+  })).records.map(({ reservation }) => reservation.id);
+  assert.ok(onSecond !== undefined && onFirst !== undefined);
+  const document = { documentNumber: "ТН-205", documentDate: "2026-12-22" };
+
+  // Only a confirmed reservation is shipped, and never above its remainder; the error names the position.
+  await assert.rejects(
+    repository.shipReservations({ shipment: { lines: [{ reservationId: onFirst, quantityPieces: 1 }], ...document }, actor: storekeeper }),
+    (error) => error instanceof ProductWarehouseConflictError && /^ШСУ-35, выпуск 01\.12\.2026: Отгрузить можно только/u.test(error.message),
+  );
+  await repository.confirmReservations({ ids: [onSecond, onFirst], actor: storekeeper });
+  await assert.rejects(
+    repository.shipReservations({ shipment: { lines: [{ reservationId: onSecond, quantityPieces: 201 }], ...document }, actor: storekeeper }),
+    (error) => error instanceof ProductWarehouseConflictError && /^ШСУ-35, выпуск 02\.12\.2026: .*200 шт/u.test(error.message),
+  );
+  assert.deepEqual(memory.items.map(({ reserved_pieces }) => reserved_pieces), [450, 200]);
+
+  const shipped = await repository.shipReservations({
+    shipment: {
+      lines: [{ reservationId: onSecond, quantityPieces: 200 }, { reservationId: onFirst, quantityPieces: 380 }],
+      ...document,
+    },
+    actor: storekeeper,
+  });
+  assert.deepEqual(
+    shipped.map(({ record: { reservation }, movement }) =>
+      [reservation.id, reservation.status, reservation.remainingPieces, movement.changePieces, movement.documentNumber]),
+    [[onSecond, "closed", 0, -200, "ТН-205"], [onFirst, "partially_shipped", 70, -380, "ТН-205"]],
+  );
+  // The reserved quantity falls by what was actually shipped, together with the stock.
+  assert.deepEqual(memory.items.map((entry) => [entry.stock_pieces, entry.reserved_pieces]), [[120, 70], [0, 0]]);
+  assert.deepEqual(memory.lockedItems.slice(-2), [first.id, second.id]);
+});
+
+test("the storage location comes with the output and is changed by the warehouse without touching the rest", async () => {
+  const { repository } = setup();
+  const { item: created } = await repository.createItem({ item: { ...item, storageLocation: "Склад 1" }, stockPieces: 10, actor: otk });
+  assert.equal(created.storageLocation, "Склад 1");
+  const moved = await repository.moveItem({ id: created.id, storageLocation: "Навес 3", actor: storekeeper });
+  assert.deepEqual([moved.before.storageLocation, moved.after.storageLocation], ["Склад 1", "Навес 3"]);
+  assert.deepEqual([moved.after.stockPieces, moved.after.updatedByDisplayName], [10, "Кладовщик"]);
+  const cleared = await repository.moveItem({ id: created.id, storageLocation: null, actor: storekeeper });
+  assert.equal(cleared.after.storageLocation, "");
+  const edited = await repository.updateItem({ id: created.id, item: { ...item, storageLocation: "Склад 2" }, actor: otk });
+  assert.equal(edited.after.storageLocation, "Склад 2");
+  await assert.rejects(
+    repository.moveItem({ id: "missing", storageLocation: "Склад 1", actor: storekeeper }),
+    ProductWarehouseItemNotFoundError,
   );
 });
 

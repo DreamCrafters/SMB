@@ -119,10 +119,35 @@ export function buildProductWarehouseCancelDeclinedNotification(
   };
 }
 
+/**
+ * Отгрузка по одному документу: одно сообщение автору на клиента. Одна бронь —
+ * полный текст о ней, несколько — перечень с остатком каждой.
+ */
 export function buildProductWarehouseShipmentNotification(
-  reservation: ProductWarehouseReservation,
-  movement: ProductWarehouseMovement,
+  shipments: ReadonlyArray<{ reservation: ProductWarehouseReservation; movement: ProductWarehouseMovement }>,
 ): ProductWarehouseNotification {
+  const first = shipments[0];
+  if (first === undefined) throw new Error("A shipment has no reservations.");
+  const { reservation, movement } = first;
+  const document = `Отгрузочный документ: № ${movement.documentNumber}${movement.documentDate === null ? "" : ` от ${formatDate(movement.documentDate)}`}`;
+  const author = `Отгрузку внёс: ${movement.createdByDisplayName}`;
+  if (shipments.length > 1) {
+    return {
+      subject: `Отгрузка по броням: ${reservation.companyName}`,
+      text: [
+        "Склад отгрузил продукцию по броням клиента.",
+        `Клиент: ${reservation.companyName}`,
+        ...shipments.map((shipment) =>
+          `- ${describePosition(shipment.reservation)}: отгружено ${formatPieces(-shipment.movement.changePieces)} шт., ${
+            shipment.reservation.status === "closed"
+              ? "бронь закрыта"
+              : `остаток брони ${formatPieces(shipment.reservation.remainingPieces)} шт.`
+          }`),
+        document,
+        author,
+      ].join("\n"),
+    };
+  }
   const closed = reservation.status === "closed";
   return {
     subject: `${closed ? "Бронь отгружена полностью и закрыта" : "Частичная отгрузка по брони"}: ${reservation.companyName}`,
@@ -133,9 +158,9 @@ export function buildProductWarehouseShipmentNotification(
       `Клиент: ${reservation.companyName}`,
       `Позиция: ${describePosition(reservation)}`,
       `Отгружено: ${formatPieces(-movement.changePieces)} шт.`,
-      `Отгрузочный документ: № ${movement.documentNumber}${movement.documentDate === null ? "" : ` от ${formatDate(movement.documentDate)}`}`,
+      document,
       `Остаток брони: ${formatPieces(reservation.remainingPieces)} шт.`,
-      `Отгрузку внёс: ${movement.createdByDisplayName}`,
+      author,
     ].join("\n"),
   };
 }

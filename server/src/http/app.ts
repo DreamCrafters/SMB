@@ -506,6 +506,7 @@ import {
   readProductWarehouseDealsVisibility,
   resolveProductWarehouseRoles,
   validateProductWarehouseCancellation,
+  validateProductWarehouseClientShipment,
   validateProductWarehouseCorrection,
   validateProductWarehouseConfirmation,
   validateProductWarehouseDecision,
@@ -513,6 +514,7 @@ import {
   validateProductWarehouseReservationRequest,
   validateProductWarehouseResubmission,
   validateProductWarehouseShipment,
+  validateProductWarehouseStorageLocation,
   type ProductWarehouseItem,
   type ProductWarehouseReservation,
   type ProductWarehouseResponse,
@@ -531,7 +533,9 @@ import {
   ProductWarehouseForbiddenError,
   ProductWarehouseItemNotFoundError,
   ProductWarehouseReservationNotFoundError,
+  ProductWarehouseShortageError,
   type ProductWarehouseRepository,
+  type ProductWarehouseShipmentRecord,
 } from "../repositories/productWarehouseRepository.js";
 import {
   buildRailwayWagonTotals,
@@ -9776,8 +9780,10 @@ type ProductWarehouseRoute =
   | { kind: "items" }
   | { kind: "item"; id: string }
   | { kind: "corrections"; id: string }
+  | { kind: "storageLocation"; id: string }
   | { kind: "reservations" }
   | { kind: "confirmations" }
+  | { kind: "clientShipments" }
   | { kind: "reservation"; id: string; action: ProductWarehouseReservationAction };
 
 function readProductWarehouseRoute(pathname: string): ProductWarehouseRoute | undefined {
@@ -9785,10 +9791,13 @@ function readProductWarehouseRoute(pathname: string): ProductWarehouseRoute | un
   if (pathname === `${productWarehousePath}/items`) return { kind: "items" };
   if (pathname === `${productWarehousePath}/reservations`) return { kind: "reservations" };
   if (pathname === `${productWarehousePath}/reservations/confirmations`) return { kind: "confirmations" };
+  if (pathname === `${productWarehousePath}/reservations/shipments`) return { kind: "clientShipments" };
   const item = /^\/api\/product-warehouse\/items\/([^/]+)$/u.exec(pathname);
   if (item !== null) return { kind: "item", id: decodeURIComponent(item[1] ?? "") };
   const correction = /^\/api\/product-warehouse\/items\/([^/]+)\/corrections$/u.exec(pathname);
   if (correction !== null) return { kind: "corrections", id: decodeURIComponent(correction[1] ?? "") };
+  const location = /^\/api\/product-warehouse\/items\/([^/]+)\/storage-location$/u.exec(pathname);
+  if (location !== null) return { kind: "storageLocation", id: decodeURIComponent(location[1] ?? "") };
   const reservation = /^\/api\/product-warehouse\/reservations\/([^/]+)\/(resubmit|cancel|decision|cancellation|shipments)$/u
     .exec(pathname);
   if (reservation !== null) {
@@ -9806,7 +9815,7 @@ function readProductWarehouseRoute(pathname: string): ProductWarehouseRoute | un
  * Задача 161 и «Положение о ведении оперативного складского учёта»: раздел
  * открывает вкладка (просмотр), действия — роли внутри неё. ОТК вносит выпуск,
  * менеджер по продажам и генеральный директор бронируют, склад подтверждает
- * брони и вносит отгрузки, корректировки делают ОТК и склад. Изменение и событие
+ * брони, вносит отгрузки и место хранения, корректировки делают ОТК и склад. Изменение и событие
  * журнала пишутся одной транзакцией; уведомления Email/MAX уходят после commit
  * и не откатывают действие; ответ на изменение — полное актуальное состояние.
  */
@@ -9845,7 +9854,9 @@ async function handleProductWarehouseRequest({
     sendJson(res, 404, { error: { code: "not_found", message: "Not found." } });
     return;
   }
-  const allowedMethods = route.kind === "state" ? ["GET"] : route.kind === "item" ? ["PATCH"] : ["POST"];
+  const allowedMethods = route.kind === "state"
+    ? ["GET"]
+    : route.kind === "item" || route.kind === "storageLocation" ? ["PATCH"] : ["POST"];
   if (!allowedMethods.includes(req.method ?? "")) {
     sendJson(res, 405, {
       error: { code: "access_denied", message: `Используйте ${allowedMethods.join(" или ")}.` },
@@ -9999,6 +10010,34 @@ async function handleProductWarehouseRequest({
       return;
     }
 
+    if (route.kind === "storageLocation") {
+      if (!roles.includes("warehouse")) {
+        deny("Место хранения меняет склад.");
+        return;
+      }
+      const validation = validateProductWarehouseStorageLocation(await readJsonBody(req));
+      if (!validation.ok) {
+        rejectInvalid(validation.errors);
+        return;
+      }
+      await runAuditedMutation({
+        transaction: databaseTransaction,
+        audit,
+        mutate: () => productWarehouse.moveItem({ id: route.id, storageLocation: validation.value.storageLocation, actor }),
+        buildEvent: ({ before, after }) => ({
+          actor: auditActor,
+          category: "data_change",
+          action: "product_warehouse.item_update",
+          summary: `Изменено место хранения: ${describeProductWarehouseItem(after)}`,
+          details: describeProductWarehouseItemChanges(before, after),
+          targetType: "product_warehouse_item",
+          targetId: after.id,
+        }),
+      });
+      sendJson(res, 200, await readState());
+      return;
+    }
+
     if (route.kind === "reservations") {
       if (!canReserveProductWarehouse(roles)) {
         deny("Бронирует менеджер по продажам.");
@@ -10058,18 +10097,40 @@ async function handleProductWarehouseRequest({
         })));
         return confirmed;
       });
-      const groups = new Map<string, { userId: string; reservations: ProductWarehouseReservation[] }>();
-      for (const { requestedByUserId, reservation } of records) {
-        const key = JSON.stringify([requestedByUserId, reservation.companyId]);
-        const group = groups.get(key) ?? { userId: requestedByUserId, reservations: [] };
-        group.reservations.push(reservation);
-        groups.set(key, group);
-      }
-      for (const group of groups.values()) {
+      for (const group of groupByProductWarehouseAuthor(records, (entry) => entry)) {
         await notify(
           "decision",
           async () => [group.userId],
-          buildProductWarehouseConfirmationNotification(group.reservations),
+          buildProductWarehouseConfirmationNotification(group.entries.map(({ reservation }) => reservation)),
+        );
+      }
+      sendJson(res, 200, await readState());
+      return;
+    }
+
+    if (route.kind === "clientShipments") {
+      // Отгрузка в карточке клиента: один документ на несколько броней, всё или ничего.
+      if (!roles.includes("warehouse")) {
+        deny("Брони подтверждает и отгружает склад.");
+        return;
+      }
+      const validation = validateProductWarehouseClientShipment(await readJsonBody(req));
+      if (!validation.ok) {
+        rejectInvalid(validation.errors);
+        return;
+      }
+      const shipments = await databaseTransaction.run(async () => {
+        const shipped = await productWarehouse.shipReservations({ shipment: validation.value, actor });
+        await recordAudit(shipped.map((entry) => ({ actor: auditActor, ...describeProductWarehouseShipmentEvent(entry) })));
+        return shipped;
+      });
+      for (const group of groupByProductWarehouseAuthor(shipments, ({ record }) => record)) {
+        await notify(
+          "shipment",
+          async () => [group.userId],
+          buildProductWarehouseShipmentNotification(
+            group.entries.map(({ record: { reservation }, movement }) => ({ reservation, movement })),
+          ),
         );
       }
       sendJson(res, 200, await readState());
@@ -10216,22 +10277,13 @@ async function handleProductWarehouseRequest({
       transaction: databaseTransaction,
       audit,
       mutate: () => productWarehouse.shipReservation({ id: reservationId, shipment: validation.value, actor }),
-      buildEvent: ({ record: { reservation }, movement: shipped }) => ({
-        actor: auditActor,
-        category: "data_change",
-        action: "product_warehouse.reservation_ship",
-        summary: `${reservation.status === "closed" ? "Бронь отгружена полностью" : "Частичная отгрузка"}: ${describeProductWarehouseReservation(reservation)}`,
-        details: [
-          ...describeProductWarehouseReservationDetails(reservation),
-          { label: "Отгружено, шт.", value: String(-shipped.changePieces) },
-          { label: "Отгрузочный документ", value: `№ ${shipped.documentNumber} от ${formatProductWarehouseDate(shipped.documentDate ?? "")}` },
-          { label: "Остаток позиции после отгрузки, шт.", value: String(shipped.stockAfterPieces) },
-        ],
-        targetType: "product_warehouse_reservation",
-        targetId: reservation.id,
-      }),
+      buildEvent: (shipped) => ({ actor: auditActor, ...describeProductWarehouseShipmentEvent(shipped) }),
     });
-    await notify("shipment", async () => [record.requestedByUserId], buildProductWarehouseShipmentNotification(record.reservation, movement));
+    await notify(
+      "shipment",
+      async () => [record.requestedByUserId],
+      buildProductWarehouseShipmentNotification([{ reservation: record.reservation, movement }]),
+    );
     sendJson(res, 200, await readState());
   } catch (error) {
     if (
@@ -10242,7 +10294,14 @@ async function handleProductWarehouseRequest({
       return;
     }
     if (error instanceof ProductWarehouseConflictError) {
-      sendJson(res, 409, { error: { code: "conflict", message: error.message } });
+      sendJson(res, 409, {
+        error: {
+          code: "conflict",
+          message: error.message,
+          // The screen offers «Отклонить с комментарием» for the named request.
+          ...(error instanceof ProductWarehouseShortageError ? { shortage: error.shortage } : {}),
+        },
+      });
       return;
     }
     if (error instanceof ProductWarehouseForbiddenError) {
@@ -10251,6 +10310,40 @@ async function handleProductWarehouseRequest({
     }
     throw error;
   }
+}
+
+/** Одно сообщение автору на клиента, а не на каждую строку пачки. */
+function groupByProductWarehouseAuthor<Entry>(
+  entries: readonly Entry[],
+  readRecord: (entry: Entry) => { requestedByUserId: string; reservation: ProductWarehouseReservation },
+) {
+  const groups = new Map<string, { userId: string; entries: Entry[] }>();
+  for (const entry of entries) {
+    const { requestedByUserId, reservation } = readRecord(entry);
+    const key = JSON.stringify([requestedByUserId, reservation.companyId]);
+    const group = groups.get(key) ?? { userId: requestedByUserId, entries: [] };
+    group.entries.push(entry);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
+function describeProductWarehouseShipmentEvent(
+  { record: { reservation }, movement }: ProductWarehouseShipmentRecord,
+): Omit<AuditEventDraft, "actor"> {
+  return {
+    category: "data_change",
+    action: "product_warehouse.reservation_ship",
+    summary: `${reservation.status === "closed" ? "Бронь отгружена полностью" : "Частичная отгрузка"}: ${describeProductWarehouseReservation(reservation)}`,
+    details: [
+      ...describeProductWarehouseReservationDetails(reservation),
+      { label: "Отгружено, шт.", value: String(-movement.changePieces) },
+      { label: "Отгрузочный документ", value: `№ ${movement.documentNumber} от ${formatProductWarehouseDate(movement.documentDate ?? "")}` },
+      { label: "Остаток позиции после отгрузки, шт.", value: String(movement.stockAfterPieces) },
+    ],
+    targetType: "product_warehouse_reservation",
+    targetId: reservation.id,
+  };
 }
 
 function describeProductWarehouseItem(item: ProductWarehouseItem) {
@@ -10282,6 +10375,7 @@ const productWarehouseItemDetailFields: ReadonlyArray<readonly [string, (item: P
   ["Механическая прочность, Н/мм² (МПа)", (item) => item.mechanicalStrength?.replace(".", ",") ?? "—"],
   ["Количество на поддоне, шт.", (item) => item.piecesPerPallet === null ? "—" : String(item.piecesPerPallet)],
   ["Вес на поддоне, т", (item) => item.palletWeight?.replace(".", ",") ?? "—"],
+  ["Место хранения", (item) => item.storageLocation || "—"],
 ];
 
 function describeProductWarehouseItemDetails(item: ProductWarehouseItem) {

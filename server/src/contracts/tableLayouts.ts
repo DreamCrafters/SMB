@@ -95,9 +95,9 @@ export const tableDefinitions = {
   "warehouse.comparison": defineTable("Сравнение остатков 1С с оперативным учётом", ["brand", "nomenclature", "oneC", "operational", "difference", "unweighted"]),
   "warehouse.comparisonPositions": defineTable("Сравнение остатков: позиции оперативного учёта", ["releaseDate", "normative", "stock", "reserved", "weight"]),
   "warehouse.comparisonLines": defineTable("Сравнение остатков: строки 1С", ["warehouse", "nomenclature", "quantity"]),
-  "productWarehouse.items": defineTable("Оперативный складской учёт: остатки", ["select", "brand", "normative", "stock", "reserved", "pending", "available", "releaseDate", "chamotte", "damage", "meltdowns", "strength", "palletPieces", "palletWeight"]),
+  "productWarehouse.items": defineTable("Оперативный складской учёт: остатки", ["select", "brand", "normative", "stock", "reserved", "pending", "available", "releaseDate", "storageLocation", "chamotte", "damage", "meltdowns", "strength", "palletPieces", "palletWeight"]),
   "productWarehouse.clients": defineTable("Оперативный складской учёт: бронирование", ["company", "pending", "reserved", "open", "nearestShipment", "managers", "lastRequestedAt"]),
-  "productWarehouse.reservations": defineTable("Оперативный складской учёт: брони", ["select", "requestedAt", "company", "brand", "releaseDate", "quantity", "shipped", "remaining", "status", "desiredShipmentDate", "requestNumber", "requestedBy", "comment"]),
+  "productWarehouse.reservations": defineTable("Оперативный складской учёт: брони", ["select", "ship", "requestedAt", "company", "brand", "releaseDate", "quantity", "shipped", "remaining", "status", "desiredShipmentDate", "requestNumber", "requestedBy", "comment"]),
   "productWarehouse.movements": defineTable("Оперативный складской учёт: движение по складу", ["createdAt", "kind", "brand", "releaseDate", "company", "change", "stockAfter", "reservationRemaining", "document", "createdBy", "comment"]),
 } as const;
 
@@ -145,7 +145,7 @@ export function getTableColumnWidth(tableId: TableId, columnId: string) {
     return widths[columnId] ?? tableLayoutLimits.defaultWidth;
   }
   if (tableId === "productWarehouse.items") {
-    const widths: Record<string, number> = { select: 130, brand: 160, normative: 150, stock: 100, reserved: 160, pending: 150, available: 110, releaseDate: 115, chamotte: 110, damage: 140, meltdowns: 100, strength: 150, palletPieces: 125, palletWeight: 120 };
+    const widths: Record<string, number> = { select: 130, brand: 160, normative: 150, stock: 100, reserved: 160, pending: 150, available: 110, releaseDate: 115, storageLocation: 150, chamotte: 110, damage: 140, meltdowns: 100, strength: 150, palletPieces: 125, palletWeight: 120 };
     return widths[columnId] ?? tableLayoutLimits.defaultWidth;
   }
   if (tableId === "productWarehouse.clients") {
@@ -153,7 +153,7 @@ export function getTableColumnWidth(tableId: TableId, columnId: string) {
     return widths[columnId] ?? tableLayoutLimits.defaultWidth;
   }
   if (tableId === "productWarehouse.reservations") {
-    const widths: Record<string, number> = { select: 120, requestedAt: 160, company: 200, brand: 160, releaseDate: 115, quantity: 130, shipped: 125, remaining: 140, status: 160, desiredShipmentDate: 140, requestNumber: 130, requestedBy: 170, comment: 240 };
+    const widths: Record<string, number> = { select: 120, ship: 125, requestedAt: 160, company: 200, brand: 160, releaseDate: 115, quantity: 130, shipped: 125, remaining: 140, status: 160, desiredShipmentDate: 140, requestNumber: 130, requestedBy: 170, comment: 240 };
     return widths[columnId] ?? tableLayoutLimits.defaultWidth;
   }
   if (tableId === "productWarehouse.movements") {

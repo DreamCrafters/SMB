@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildProductWarehouseShortageComment,
   canCorrectProductWarehouseStock,
   canReserveProductWarehouse,
   formatProductWarehouseAccess,
@@ -11,8 +12,10 @@ import {
   readProductWarehouseDealsVisibility,
   readProductWarehouseDecimal,
   readProductWarehouseResponse,
+  readProductWarehouseShortage,
   resolveProductWarehouseRoles,
   validateProductWarehouseCancellation,
+  validateProductWarehouseClientShipment,
   validateProductWarehouseConfirmation,
   validateProductWarehouseCorrection,
   validateProductWarehouseDecision,
@@ -20,6 +23,7 @@ import {
   validateProductWarehouseReservationRequest,
   validateProductWarehouseResubmission,
   validateProductWarehouseShipment,
+  validateProductWarehouseStorageLocation,
 } from "./productWarehouse.js";
 
 const characteristics = {
@@ -32,6 +36,7 @@ const characteristics = {
   mechanicalStrength: "35,50",
   piecesPerPallet: "240",
   palletWeight: "1,2",
+  storageLocation: "  Склад 2,   ряд 5 ",
 };
 const output = { ...characteristics, stockPieces: "1 200" };
 
@@ -48,6 +53,7 @@ test("an OTK output keeps every field of appendix A in its canonical form", () =
     mechanicalStrength: "35.5",
     piecesPerPallet: 240,
     palletWeight: "1.2",
+    storageLocation: "Склад 2, ряд 5",
   });
   // After the output the stock changes only through the register, so an edit carries no quantity.
   const edit = validateProductWarehouseItemSubmission(characteristics, "update", true);
@@ -63,12 +69,13 @@ test("optional item fields may stay empty; the lists, the quantity and the date 
     mechanicalStrength: "",
     piecesPerPallet: "",
     palletWeight: "",
+    storageLocation: " ",
   }, "create", true);
   assert.deepEqual(
     empty.ok
-      ? [empty.value.normativeDocument, empty.value.mechanicalStrength, empty.value.piecesPerPallet, empty.value.palletWeight]
+      ? [empty.value.normativeDocument, empty.value.mechanicalStrength, empty.value.piecesPerPallet, empty.value.palletWeight, empty.value.storageLocation]
       : empty.errors,
-    [null, null, null, null],
+    [null, null, null, null, null],
   );
 
   for (const [field, value] of [
@@ -94,6 +101,8 @@ test("optional item fields may stay empty; the lists, the quantity and the date 
     ["palletWeight", "1,2345"],
     ["palletWeight", "1000"],
     ["normativeDocument", "Г".repeat(256)],
+    ["storageLocation", "М".repeat(121)],
+    ["storageLocation", 5],
   ] as const) {
     assert.equal(
       validateProductWarehouseItemSubmission({ ...output, [field]: value }, "create", true).ok,
@@ -258,6 +267,74 @@ test("a shipment needs the quantity and the shipping document; a correction need
   }
 });
 
+test("a client shipment is one document for several reservations with the actually shipped quantities", () => {
+  assert.deepEqual(
+    validateProductWarehouseClientShipment({
+      lines: [{ reservationId: " r-1 ", quantityPieces: "5 200" }, { reservationId: "r-2", quantityPieces: 30 }],
+      documentNumber: " ТН 101 ",
+      documentDate: "2026-12-22",
+    }),
+    {
+      ok: true,
+      value: {
+        lines: [{ reservationId: "r-1", quantityPieces: 5200 }, { reservationId: "r-2", quantityPieces: 30 }],
+        documentNumber: "ТН 101",
+        documentDate: "2026-12-22",
+      },
+    },
+  );
+  const line = { reservationId: "r-1", quantityPieces: "1" };
+  for (const patch of [
+    { lines: [] },
+    { lines: "r-1" },
+    { lines: [{ reservationId: " ", quantityPieces: "1" }] },
+    { lines: [{ ...line, quantityPieces: "0" }] },
+    { lines: [{ ...line, quantityPieces: "" }] },
+    { lines: [{ ...line, quantityPieces: "1,5" }] },
+    { lines: [{ ...line, status: "closed" }] },
+    { lines: [line, line] },
+    { lines: Array.from({ length: productWarehouseLimits.maxShipmentLines + 1 }, (_, index) => ({ ...line, reservationId: `r-${index}` })) },
+    { documentNumber: " " },
+    { documentDate: "22.12.2026" },
+    { comment: "x" },
+  ]) {
+    assert.equal(
+      validateProductWarehouseClientShipment({ lines: [line], documentNumber: "1", documentDate: "2026-12-22", ...patch }).ok,
+      false,
+      JSON.stringify(patch).slice(0, 80),
+    );
+  }
+  assert.equal(validateProductWarehouseClientShipment(undefined).ok, false);
+});
+
+test("a shortage carries the numbers of the ready comment; a refusal for another reason carries none", () => {
+  const shortage = { reservationId: "r-1", quantityPieces: 450, availablePieces: 380 };
+  assert.equal(
+    buildProductWarehouseShortageComment(shortage),
+    "Забронировано 450 шт., доступно на складе 380 шт., измените бронь",
+  );
+  // The comment is accepted by the ordinary rejection.
+  assert.equal(
+    validateProductWarehouseDecision({ decision: "reject", comment: buildProductWarehouseShortageComment(shortage) }).ok,
+    true,
+  );
+  assert.deepEqual(readProductWarehouseShortage(shortage), shortage);
+  for (const value of [undefined, null, {}, { ...shortage, availablePieces: -1 }, { ...shortage, quantityPieces: "450" }]) {
+    assert.equal(readProductWarehouseShortage(value), undefined, JSON.stringify(value));
+  }
+});
+
+test("the warehouse sets only the storage location; an empty one clears it", () => {
+  assert.deepEqual(validateProductWarehouseStorageLocation({ storageLocation: "  Навес   3 " }), {
+    ok: true,
+    value: { storageLocation: "Навес 3" },
+  });
+  assert.deepEqual(validateProductWarehouseStorageLocation({ storageLocation: "" }), { ok: true, value: { storageLocation: null } });
+  for (const input of [undefined, { storageLocation: 5 }, { storageLocation: "М".repeat(121) }, { storageLocation: "А", productBrand: "ШСУ-35" }]) {
+    assert.equal(validateProductWarehouseStorageLocation(input).ok, false, JSON.stringify(input)?.slice(0, 60));
+  }
+});
+
 test("roles are read back from capabilities; a sales manager alone sees only own deals", () => {
   assert.deepEqual(resolveProductWarehouseRoles([
     "business.view_product_warehouse",
@@ -301,6 +378,7 @@ test("the client reads only a well-formed state", () => {
       id: "item-1", productBrand: "ШСУ-35", normativeDocument: "", stockPieces: 10, reservedPieces: 2,
       pendingPieces: 3, availablePieces: 8, releaseDate: "2026-12-01", chamotte: "Лом", mechanicalDamage: "Нет",
       hasMeltdowns: false, mechanicalStrength: null, piecesPerPallet: null, palletWeight: "1.2",
+      storageLocation: "",
       createdByDisplayName: "ОТК", createdAt: "2026-12-09T09:00:00.000Z",
       updatedByDisplayName: "ОТК", updatedAt: "2026-12-09T10:00:00.000Z",
     }],
